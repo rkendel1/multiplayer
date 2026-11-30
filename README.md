@@ -7,6 +7,9 @@ Multiplayer covers what a team chat product needs:
 - **Conversation:** threads, reactions, file sharing, search, presence, typing indicators, unread counts and notifications.
 - **Accounts and access:** accounts, invitations, roles, and an audit trail.
 - **A room agent (`@assistant`):** it reads a conversation and writes a project plan back into it.
+- **EVE and its fleet:** give EVE an objective; it assigns tasks to workers in their own Linux machines
+  (unkernel), and accepts work only from evidence. The **Board** shows every step and each part of the system
+  that took part. See [EVE](#eve-objectives-machines-and-the-board).
 
 It is meant to be read and changed. The whole app is about 2,400 lines, and almost all of it is your
 application. Sign-in, sessions, workspaces, memberships, invitations, the account screens,
@@ -20,7 +23,7 @@ the `feltkit` commands. Use them to inspect, configure and run the app without e
 
 ## Quick start
 
-Requires Node 22.
+Requires Node 26 (`.nvmrc`). The app, EVE, the unkernel machines and the fleet all run on it, started by one `npm run dev`.
 
 ```bash
 npm install
@@ -50,6 +53,76 @@ The agent runs inside the app, as `app.agent("assistant", …)` in `feltkit/agen
 
 Its composer (`feltkit/_compose.ts`) is deterministic and cites the messages it used, so no model or API key is needed.
 Replace `compose` with a call to the model of your choice to make it smarter. Its authority does not change.
+
+### EVE: objectives, machines and the Board
+
+EVE is a controller agent. You give it an objective; it plans tasks (research, then implementation, then
+validation), and each task runs in its **own Linux machine**: [unkernel](https://www.npmjs.com/package/unkernel), a
+real Linux kernel compiled to WebAssembly, booted in this app's process (aarch64 Alpine, 256 MiB, about 0.1 s after
+the first boot). A worker inside the machine writes real files. EVE reads them and runs them before it accepts
+anything. A worker saying "done" is never acceptance.
+
+1. **Add it.** A workspace admin opens **EVE → Objectives** and chooses **Add EVE and the fleet**. EVE joins the
+   workspace with the `eve` role; the fleet (`component:fleet`, which owns the machines) joins with `fleet`.
+2. **Give it an objective.** The example (a POSIX `add.sh`, its interface, its validation) is filled in.
+   **Give this to EVE**. EVE starts a session as the person who asked, under their work grant: it can never do more
+   than they could.
+3. **Watch it.** Each task shows its machine (id, kernel, boot time), the worker's claim, the files it wrote (with
+   size and SHA-256), the commands EVE ran in the machine with their exact output and exit code, and EVE's review.
+4. **Read the Board** (**EVE → Board**). Every step, newest first, with every part of the system it passed
+   through: People, EVE, the model, FeltKit, AppPort, the Fleet, unkernel, the worker (FX or a script) and FeltDB.
+   Filter by part.
+
+![EVE's Board: every step and the parts that took part](docs/screenshots/eve/board.png)
+
+![An objective: machines, files, commands and reviews](docs/screenshots/eve/objective.png)
+
+**What is enforced, not just shown**
+
+- **Only the fleet reports what a machine did** (`fleet.report`, held only by `component:fleet`). EVE asks for work;
+  it cannot write a result. `tests/foundry.test.ts` checks that a person (and so EVE) is refused.
+- **Success needs evidence.** `fleet.objective.finish` refuses `accomplished: true` unless the objective has an
+  accepted task and a check that exited 0.
+- **Inputs come from captured files.** A later task's inputs are earlier tasks' files, read from FeltDB, never a
+  host path; a file that was not captured is refused before anything runs.
+- **Evidence outlives the machine.** Files are captured into FeltDB with their digest when a task finishes, so they
+  stay readable after the machine is released, the process restarts or the fleet is replaced.
+- **Restarts are honest.** Machines live only in the process. After a restart, a machine recorded as live is marked
+  `lost` the first time work reaches it, and what was running on it is `interrupted` (outcome unknown), never retried
+  blindly.
+- **Per workspace.** Objectives, machines, tasks, checks and artifacts are tenant-scoped like the rest of the app.
+
+**Models.** With no key, EVE runs a **deterministic controller** (`agent/lib/deterministic.ts`): its choices are
+scripted, everything else is real (machines, files, commands, authorization, evidence), and its workers are shell
+scripts, labelled **Script worker**. It plans only the example objective and closes anything else as not
+accomplished, saying why. For real reasoning:
+
+| | Set | Default model |
+|---|---|---|
+| EVE (the controller) | `XAI_API_KEY`, or `AI_GATEWAY_API_KEY` | `grok-4.5` / `xai/grok-4.5`; `EVE_MODEL` overrides, `EVE_MODEL=deterministic` forces the scripted one |
+| FX (the worker in each machine) | Studio → **Models** (an OpenAI-compatible model), or `npx feltkit credential set xai` | `FX_MODEL` with the credential, default `grok-4.5` |
+
+FX ([`fleet/guestbin/fx`](fleet/guestbin), an aarch64 coding agent, 0.0.18) runs inside each machine. Its model
+calls go through `fleet/guestbin/sse-sanitizer` (source in `fleet/sse-sanitizer/`), a loopback proxy in the guest
+that drops one streaming event FX cannot parse. Its key goes only to FX's process in the guest; verification
+commands never receive it, and outputs are redacted. The fleet's health (`/_feltkit/health`, `/_fleet/`) says
+whether FX has a model.
+
+**Where it lives**
+
+| Path | What |
+|---|---|
+| `feltkit/app.ts` | The `eve` and `fleet` roles, the `fleet` component, the `eve` agent, and the collections (`objectives`, `machines`, `foundryTasks`, `checks`, `artifacts`, the `journal` audit trail) |
+| `feltkit/foundry.ts` | What people do: start, stop, watch, the Board |
+| `feltkit/fleet.ts` | EVE's tools: the `fleet.*` capabilities. Each records durable work for the fleet in its transaction and waits for the fleet's report |
+| `feltkit/reports.ts` | What the fleet reports (only it may) |
+| `fleet/component.ts` | The fleet: boots unkernel machines, runs FX or scripts and EVE's commands in them, captures files |
+| `agent/` | EVE: `agent.ts` (model), `instructions.md`, one tool per capability, the deterministic controller |
+| `src/Foundry.tsx` | The EVE screen and the Board |
+
+**From the command line**, with `npm run dev` running: `npm run foundry:run` signs in as Ada, creates a workspace,
+adds EVE and the fleet, gives EVE the example and prints what was recorded (machines, tasks, commands, files with
+digests).
 
 ### PersonalOS (`@personalos`)
 

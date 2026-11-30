@@ -33,7 +33,7 @@ export interface Ctx {
   readonly db: DatabaseReader;
 }
 
-const RANK: Record<WorkspaceRole, number> = { guest: 1, agent: 1, member: 2, admin: 3, owner: 4 };
+const RANK: Record<WorkspaceRole, number> = { guest: 1, agent: 1, eve: 1, fleet: 1, member: 2, admin: 3, owner: 4 };
 
 /** Whether a workspace role ranks at least `min` (for what the UI offers; permissions decide access). */
 export function atLeast(role: string, min: WorkspaceRole): boolean {
@@ -79,9 +79,21 @@ async function target(r: AuthorizeRequest): Promise<Target | null> {
   return {}; // the workspace itself
 }
 
+/**
+ * EVE Foundry's modules. They have no conversation to check: a call works in the session's workspace only (its
+ * collections are tenant-scoped, so another workspace's objective does not exist for it), and the roles decide what
+ * it may do. EVE (its worker) and the fleet (component:fleet) take part without a participant profile.
+ */
+const FOUNDRY = /^(foundry|fleet|reports):/;
+
 export const authorize: AuthorizeHook = async (r) => {
   if (UNSCOPED.has(r.function)) return true;
   if (!r.principal) return { allowed: false, code: "UNAUTHORIZED" };
+  if (FOUNDRY.test(r.function)) {
+    const tenant = r.principal.tenant ?? hidden();
+    if (r.args.workspaceId !== undefined && r.args.workspaceId !== tenant.id) hidden();
+    return true;
+  }
   // The session's workspace, from FeltKit's live membership. None: not a member (or no longer).
   const tenant = r.principal.tenant ?? hidden();
   // A workspaceId argument is never trusted: it must be the session's own workspace.

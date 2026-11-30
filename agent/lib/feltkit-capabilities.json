@@ -1,0 +1,247 @@
+{
+  "fleet.artifacts.list": {
+    "capability": "fleet.artifacts.list",
+    "tool": "fleet_artifacts_list",
+    "description": "Files the worker wrote in a machine's /work, captured with their size and SHA-256. Still readable after the machine is released.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "machineId": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "machineId"
+      ]
+    },
+    "approval": "none"
+  },
+  "fleet.artifacts.read": {
+    "capability": "fleet.artifacts.read",
+    "tool": "fleet_artifacts_read",
+    "description": "Read a captured file (path relative to /work). The text is exactly what was on disk, up to 16 KB.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "machineId": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "machineId",
+        "path"
+      ]
+    },
+    "approval": "none"
+  },
+  "fleet.machines.provision": {
+    "capability": "fleet.machines.provision",
+    "tool": "fleet_machines_provision",
+    "description": "Boot an isolated unkernel Linux machine (aarch64 Alpine, 256 MiB) for one task. Role is a label: research, implementation, validation.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "objectiveId": {
+          "type": "string"
+        },
+        "role": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 40
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "objectiveId",
+        "role"
+      ]
+    },
+    "approval": "none"
+  },
+  "fleet.machines.release": {
+    "capability": "fleet.machines.release",
+    "tool": "fleet_machines_release",
+    "description": "Stop a machine. Its captured files stay readable.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "machineId": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "machineId"
+      ]
+    },
+    "approval": "none"
+  },
+  "fleet.machines.verify": {
+    "capability": "fleet.machines.verify",
+    "tool": "fleet_machines_verify",
+    "description": "Run a short shell command yourself inside the machine (cwd /work, no model credentials, 20 s limit). Its exit code and output are recorded as evidence.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "machineId": {
+          "type": "string"
+        },
+        "command": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 400
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "machineId",
+        "command"
+      ]
+    },
+    "approval": "none"
+  },
+  "fleet.objective.finish": {
+    "capability": "fleet.objective.finish",
+    "tool": "fleet_objective_finish",
+    "description": "Close the objective. accomplished: true is accepted only with an accepted task and a check that exited 0; otherwise say what is missing.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "objectiveId": {
+          "type": "string"
+        },
+        "accomplished": {
+          "type": "boolean"
+        },
+        "summary": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4000
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "objectiveId",
+        "accomplished",
+        "summary"
+      ]
+    },
+    "approval": "none"
+  },
+  "fleet.objective.state": {
+    "capability": "fleet.objective.state",
+    "tool": "fleet_objective_state",
+    "description": "The objective with its machines, tasks (and your reviews) and the checks you ran. Use it to re-orient.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "objectiveId": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "objectiveId"
+      ]
+    },
+    "approval": "none"
+  },
+  "fleet.tasks.review": {
+    "capability": "fleet.tasks.review",
+    "tool": "fleet_tasks_review",
+    "description": "Record your decision on a finished task from the evidence you inspected: accept, revise, retry or fail, with the reason.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "taskId": {
+          "type": "string"
+        },
+        "decision": {
+          "type": "string",
+          "enum": [
+            "accept",
+            "revise",
+            "retry",
+            "fail"
+          ]
+        },
+        "notes": {
+          "type": "string",
+          "maxLength": 2000
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "taskId",
+        "decision",
+        "notes"
+      ]
+    },
+    "approval": "none"
+  },
+  "fleet.tasks.run": {
+    "capability": "fleet.tasks.run",
+    "tool": "fleet_tasks_run",
+    "description": "Assign a task to the FX worker inside a ready machine and wait for it. inputs are earlier tasks' files ({ taskId, path }); they appear in /work/inputs. Returns the worker's claim and the files on disk: a claim is not acceptance. (`script` runs a shell script instead of FX: a deterministic worker, recorded as engine \"script\".)",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "machineId": {
+          "type": "string"
+        },
+        "role": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 40
+        },
+        "instructions": {
+          "type": "string",
+          "minLength": 8,
+          "maxLength": 4000
+        },
+        "requiredOutput": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 500
+        },
+        "inputs": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "taskId": {
+                "type": "string"
+              },
+              "path": {
+                "type": "string"
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "taskId",
+              "path"
+            ]
+          },
+          "maxItems": 10
+        },
+        "script": {
+          "type": "string",
+          "maxLength": 8000
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "machineId",
+        "role",
+        "instructions",
+        "requiredOutput"
+      ]
+    },
+    "approval": "none"
+  }
+}

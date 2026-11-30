@@ -4,6 +4,7 @@ import { api } from "../feltkit/_generated/api";
 import { Logo } from "./App";
 import { ThemeToggle } from "./theme";
 import { ago, Avatar, bytes, clock, day, Modal, useNow, type useToasts } from "./ui";
+import { BoardScreen, EveScreen } from "./Foundry";
 
 type Toasts = ReturnType<typeof useToasts>;
 type Me = { id: string; displayName: string; handle: string };
@@ -23,7 +24,8 @@ export function WorkspaceView(props: { workspaceId: string; me: Me; live: boolea
   const auth = useAuth();
   const tenant = useTenant();
   const canManage = Boolean(tenant.settings?.can?.manageMembers);
-  const [view, setView] = useState<"chat" | "settings" | "account">("chat");
+  const [view, setView] = useState<"chat" | "settings" | "account" | "eve" | "board">(() => (location.hash === "#board" ? "board" : location.hash === "#eve" ? "eve" : "chat"));
+  useEffect(() => { if (view === "eve" || view === "board") history.replaceState(null, "", `#${view}`); else if (location.hash) history.replaceState(null, "", location.pathname + location.search); }, [view]);
   const ws = useQueryState(api.workspaces.get, { workspaceId });
   const chans = useQueryState(api.channels.list, { workspaceId });
   const [channelId, setChannelId] = useState<string | null>(() => sessionStorage.getItem(`mp:ch:${workspaceId}`));
@@ -103,6 +105,12 @@ export function WorkspaceView(props: { workspaceId: string; me: Me; live: boolea
           {ws.data?.myRole !== "guest" && <button className="side-btn" onClick={() => { setView("chat"); openPanel({ kind: "activity" }); }}>🕘 Activity</button>}
           <button className="side-btn" aria-current={view === "settings" ? "page" : undefined} onClick={() => { setView("settings"); setPane("chat"); }}>⚙ Workspace settings</button>
         </div>
+        {ws.data?.myRole !== "guest" && (
+          <Section title="EVE">
+            <ChanRow active={view === "eve"} onClick={() => { setView("eve"); setPane("chat"); setPanel(null); }} unread={0} mentions={0} icon="◆" label="Objectives" />
+            <ChanRow active={view === "board"} onClick={() => { setView("board"); setPane("chat"); setPanel(null); }} unread={0} mentions={0} icon="▦" label="Board" />
+          </Section>
+        )}
         {!chans.data ? <SidebarSkeleton /> : (
           <>
             <Section title="Channels" action={ws.data?.myRole !== "guest" ? { label: "Create a channel", onClick: () => setModal("channel") } : undefined}>
@@ -129,7 +137,9 @@ export function WorkspaceView(props: { workspaceId: string; me: Me; live: boolea
       <main className="main" aria-label={view === "chat" ? "Conversation" : view === "settings" ? "Workspace settings" : "Account"}>
         <AuthNotices className="notice" />
         <VerifyEmailBanner className="notice" />
-        {view !== "chat" ? (
+        {view === "eve" ? <EveScreen isAdmin={isAdmin} toasts={toasts} onBack={() => setView("chat")} onBoard={() => setView("board")} />
+        : view === "board" ? <BoardScreen onBack={() => setView("chat")} onEve={() => setView("eve")} />
+        : view !== "chat" ? (
           <div className="settings-view">
             <header className="conv-head"><button className="icon-btn back" onClick={() => setPane("nav")} aria-label="Back to conversations">‹</button><h1>{view === "settings" ? "Workspace settings" : "Your account"}</h1><button className="ghost small" onClick={() => setView("chat")}>Back to conversations</button></header>
             <div className="settings-body">

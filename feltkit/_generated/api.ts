@@ -7,13 +7,16 @@ import type * as app_module from "../app.js";
 import type * as attachments_module from "../attachments.js";
 import type * as channels_module from "../channels.js";
 import type * as demo_module from "../demo.js";
+import type * as fleet_module from "../fleet.js";
+import type * as foundry_module from "../foundry.js";
 import type * as inbox_module from "../inbox.js";
 import type * as me_module from "../me.js";
 import type * as messages_module from "../messages.js";
 import type * as personalos_module from "../personalos.js";
 import type * as policies_module from "../policies.js";
 import type * as presence_module from "../presence.js";
+import type * as reports_module from "../reports.js";
 import type * as workspaces_module from "../workspaces.js";
 
 /** Typed references to every query and mutation. Type-only imports: no backend code reaches the browser. */
-export const api = createApi<{ "activity": typeof activity_module; "agents": typeof agents_module; "app": typeof app_module; "attachments": typeof attachments_module; "channels": typeof channels_module; "demo": typeof demo_module; "inbox": typeof inbox_module; "me": typeof me_module; "messages": typeof messages_module; "personalos": typeof personalos_module; "policies": typeof policies_module; "presence": typeof presence_module; "workspaces": typeof workspaces_module }>();
+export const api = createApi<{ "activity": typeof activity_module; "agents": typeof agents_module; "app": typeof app_module; "attachments": typeof attachments_module; "channels": typeof channels_module; "demo": typeof demo_module; "fleet": typeof fleet_module; "foundry": typeof foundry_module; "inbox": typeof inbox_module; "me": typeof me_module; "messages": typeof messages_module; "personalos": typeof personalos_module; "policies": typeof policies_module; "presence": typeof presence_module; "reports": typeof reports_module; "workspaces": typeof workspaces_module }>();

@@ -33,8 +33,12 @@ import { authorize } from "./_authz.js";
  *   owner   also seeds the sample workspace and renames the workspace (tenant.*).
  */
 const GUEST = ["workspaces.read", "channels.read", "channels.leave", "channels.markRead", "messages.read", "messages.write", "files.read", "files.write", "presence.write"];
-const MEMBER = [...GUEST, "channels.create", "channels.join", "channels.converse", "channels.manage", "plans.read", "activity.read"];
-const ADMIN = [...MEMBER, "agents.manage", "tenant.members.manage"];
+// EVE Foundry (feltkit/foundry.ts, fleet.ts): give EVE objectives, watch its machines, read the evidence.
+// EVE works under the grant of the person who asks it, so a person needs the fleet permissions EVE uses.
+const FOUNDRY = ["foundry.read", "foundry.run", "fleet.read", "fleet.operate", "feltkit.agent.read", "feltkit.agent.write"];
+const MEMBER = [...GUEST, "channels.create", "channels.join", "channels.converse", "channels.manage", "plans.read", "activity.read", ...FOUNDRY];
+// Admins also bring EVE and the fleet into the workspace (FeltKit's activation of an agent's worker).
+const ADMIN = [...MEMBER, "agents.manage", "tenant.members.manage", "feltkit.workers.write"];
 const OWNER = [...ADMIN, "workspaces.seed", "tenant.*"];
 
 export const app = feltkit({
@@ -64,12 +68,18 @@ export const app = feltkit({
     // PersonalOS's signed events (`interaction.updated`), received as `integration:personalos`: it may
     // only accept them and ask the PersonalOS agent to fetch the update (feltkit/personalos.ts inbound).
     "personalos-events": ["webhooks.receive", "personalos.events"],
+    // EVE, the controller (agent/, feltkit({ eve })): in a workspace it was activated in, it reads and operates
+    // the fleet through the fleet.* capabilities, under the work grant of the person who gave it the objective.
+    // It never reports what a machine did: only the fleet holds fleet.report.
+    eve: ["foundry.read", "fleet.read", "fleet.operate", "feltkit.agent.write"],
+    // The fleet component (fleet/component.ts): it owns the unkernel machines and reports what they did.
+    fleet: ["foundry.read", "fleet.read", "fleet.report"],
     // Operating the deployment (Studio, credentials, jobs). Not a workspace role.
     operator: ["intelligence.*", "credential.*", "configuration.*", "apikeys.*", "webhooks.*", "jobs.*", "schedules.*", "feltkit.operations.*"],
   },
   auth: {
     accounts: { roles: ["person"], password: true, magicLink: true, email: { from: "auth@multiplayer.example" } },
-    tenant: { name: "workspace", roles: ["owner", "admin", "member", "guest", "agent"] },
+    tenant: { name: "workspace", roles: ["owner", "admin", "member", "guest", "agent", "eve", "fleet"] },
   },
   // Conversation policy: one function for every call (feltkit/_authz.ts).
   authorize,
@@ -106,6 +116,29 @@ export const app = feltkit({
     configuration: true,
     intelligence: true,
   },
+  // The fleet: unkernel machines (a Linux kernel compiled to WebAssembly) in this process's worker threads. It acts
+  // only through functions, as component:fleet, in a workspace an admin added it to (with EVE).
+  components: {
+    fleet: {
+      entry: "fleet/component.ts",
+      routes: ["/_fleet/"],
+      required: true,
+      principal: { id: "component:fleet", roles: ["fleet"], displayName: "Fleet" },
+      // FX's model key: Studio → Models (an OpenAI-compatible model), or `npx feltkit credential set xai`.
+      credentials: ["xai"],
+      network: "egress",
+      description: "Boots unkernel machines, runs FX and verification commands in them, and reports evidence.",
+    },
+  },
+  // EVE, the controller: an eve agent FeltKit builds, runs and supervises on this application's Node.
+  eve: {
+    eve: {
+      displayName: "EVE",
+      roles: ["eve"],
+      tenantRole: "eve",
+      capabilities: ["fleet.*"],
+    },
+  },
 });
 
 // ── Identity ────────────────────────────────────────────────────────────────
@@ -128,7 +161,7 @@ export const participants = app.collection("participants", {
 
 // ── Workspace data ──────────────────────────────────────────────────────────
 
-export const ROLES = ["owner", "admin", "member", "guest", "agent"] as const;
+export const ROLES = ["owner", "admin", "member", "guest", "agent", "eve", "fleet"] as const;
 export type WorkspaceRole = (typeof ROLES)[number];
 
 /** Workspace-scoped data: FeltKit stamps the session's workspace into workspaceId and filters every read and write by it. */
@@ -307,3 +340,98 @@ export const personalosApi = app.integration("personalos", {
     cancel: { method: "POST", path: "/api/mutation/interactions:cancel", input: { args: s.record(s.unknown()) }, output: Wrapped, effect: "consequential", access: "personalos.call", description: "The requester withdraws an interaction." },
   },
 });
+
+// ── EVE Foundry: objectives, machines, tasks, evidence (feltkit/foundry.ts, fleet.ts, reports.ts) ──────────
+
+const actor = s.object({ id: s.string(), type: s.string(), name: s.optional(s.string()) });
+
+/** Machines that may run at once in a workspace, each one's guest memory, and objectives at once. */
+export const LIMITS = { machines: 3, memoryMiB: 256, objectives: 1 } as const;
+
+/** An objective given to EVE, and how it ended. `accomplished` is EVE's verdict, admitted only with evidence. */
+export const objectives = app.collection("objectives", {
+  workspaceId: s.string(),
+  text: s.string({ minLength: 8, maxLength: 4000 }),
+  status: s.enum(["running", "accomplished", "incomplete", "failed", "stopped"]),
+  accomplished: s.optional(s.boolean()),
+  summary: s.optional(s.string({ maxLength: 4000 })),
+  sessionId: s.optional(s.string()),
+  createdBy: actor,
+  createdAt: s.number(),
+  finishedAt: s.optional(s.number()),
+}, { ...WS, indexes: [{ fields: ["status"] }, { fields: ["createdAt"] }] });
+
+/** An unkernel machine, one per task. Its state is what the fleet reported, never what EVE assumed. */
+export const machines = app.collection("machines", {
+  workspaceId: s.string(),
+  objectiveId: s.ref(objectives),
+  role: s.string({ minLength: 2, maxLength: 40 }),
+  status: s.enum(["booting", "ready", "busy", "stopped", "error", "lost"]),
+  memoryMiB: s.integer(),
+  bootMs: s.optional(s.number()),
+  uname: s.optional(s.string({ maxLength: 400 })),
+  model: s.optional(s.string({ maxLength: 160 })),
+  error: s.optional(s.string({ maxLength: 2000 })),
+  createdAt: s.number(),
+  readyAt: s.optional(s.number()),
+  stoppedAt: s.optional(s.number()),
+}, { ...WS, indexes: [{ fields: ["objectiveId"] }, { fields: ["status"] }] });
+
+/** An assignment to a worker in a machine. `claim` is what the worker said; `review` is EVE's decision from evidence. */
+export const foundryTasks = app.collection("foundryTasks", {
+  workspaceId: s.string(),
+  objectiveId: s.ref(objectives),
+  machineId: s.ref(machines),
+  role: s.string({ minLength: 2, maxLength: 40 }),
+  engine: s.enum(["fx", "script"]),
+  instructions: s.string({ minLength: 8, maxLength: 4000 }),
+  requiredOutput: s.string({ minLength: 2, maxLength: 500 }),
+  script: s.optional(s.string({ maxLength: 8000 })),
+  inputs: s.array(s.object({ taskId: s.string(), path: s.string({ maxLength: 300 }) }), { maxItems: 10 }),
+  status: s.enum(["running", "awaiting_review", "accepted", "revise", "retry", "failed", "interrupted"]),
+  ok: s.optional(s.boolean()),
+  exitCode: s.optional(s.nullable(s.number())),
+  durationMs: s.optional(s.number()),
+  error: s.optional(s.string({ maxLength: 2000 })),
+  claim: s.optional(s.string({ maxLength: 4000 })),
+  steps: s.optional(s.number()),
+  files: s.array(s.string(), { maxItems: 200 }),
+  review: s.optional(s.object({ decision: s.enum(["accept", "revise", "retry", "fail"]), notes: s.string({ maxLength: 2000 }), at: s.number() })),
+  createdAt: s.number(),
+  finishedAt: s.optional(s.number()),
+}, { ...WS, indexes: [{ fields: ["objectiveId"] }, { fields: ["machineId"] }, { fields: ["status"] }] });
+
+/** A command EVE ran inside a machine to test an artifact, and exactly what came back. */
+export const checks = app.collection("checks", {
+  workspaceId: s.string(),
+  objectiveId: s.ref(objectives),
+  machineId: s.ref(machines),
+  taskId: s.optional(s.string()),
+  command: s.string({ minLength: 1, maxLength: 400 }),
+  status: s.enum(["running", "done", "error"]),
+  exitCode: s.optional(s.nullable(s.number())),
+  stdout: s.optional(s.string({ maxLength: 8000 })),
+  stderr: s.optional(s.string({ maxLength: 4000 })),
+  durationMs: s.optional(s.number()),
+  createdAt: s.number(),
+}, { ...WS, indexes: [{ fields: ["objectiveId"] }, { fields: ["machineId"] }] });
+
+/**
+ * A file a worker wrote, captured from the machine's /work with its SHA-256. It outlives its machine: EVE and
+ * people read it here, and a later task receives it as an input from here, never from a host path.
+ */
+export const artifacts = app.collection("artifacts", {
+  workspaceId: s.string(),
+  objectiveId: s.ref(objectives),
+  machineId: s.ref(machines),
+  taskId: s.optional(s.string()),
+  path: s.string({ minLength: 1, maxLength: 300 }),
+  bytes: s.integer(),
+  sha256: s.string(),
+  text: s.string({ maxLength: 16000 }),
+  truncated: s.boolean(),
+  capturedAt: s.number(),
+}, { ...WS, unique: [["machineId", "path"]], indexes: [{ fields: ["objectiveId"] }] });
+
+/** Every step of every objective, in order, committed with the change it describes: the Board's record. */
+export const journal = app.auditTrail("journal", { subjects: ["objective"] as const, tenant: true });
