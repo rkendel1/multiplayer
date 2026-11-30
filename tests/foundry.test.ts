@@ -8,6 +8,9 @@ import { api } from "../feltkit/_generated/api.js";
 import { ADA, actor, rejects, setup, wtest as test } from "./helpers.js";
 
 const FLEET = { id: "component:fleet", type: "service" as const, displayName: "Fleet", roles: ["fleet"] };
+/** Run one of EVE's actions as a caller; results are read as the capability's published JSON. */
+const act = (caller: any, fn: any, args: any): Promise<any> => caller.action(fn, args);
+
 const TEXT = "Write add.sh that adds two integers, then validate it by running it.";
 
 async function withFleet() {
@@ -46,7 +49,7 @@ test("foundry: one objective at a time, in its own workspace only", async () => 
     assert.equal(await mallory.query(api.foundry.detail, { id }), null);
     assert.equal((await mallory.query(api.foundry.list, {})).length, 0);
     await rejects(mallory.query(api.fleet.state, { objectiveId: id }), "NOT_FOUND");
-    await rejects(mallory.action(api.fleet.provision, { objectiveId: id, role: "research" }), ["NOT_FOUND", "FAILED_PRECONDITION"]);
+    await rejects(act(mallory, api.fleet.provision, { objectiveId: id, role: "research" }), ["NOT_FOUND", "FAILED_PRECONDITION"]);
   } finally { await t.close(); }
 });
 
@@ -55,7 +58,7 @@ test("foundry: only the fleet reports what a machine did", async () => {
   try {
     const { id } = await ada.mutation(api.foundry.start, { text: TEXT });
     const stopFleet = fakeFleet(fleet, id);
-    const m = await ada.action(api.fleet.provision, { objectiveId: id, role: "research" });
+    const m = await act(ada, api.fleet.provision, { objectiveId: id, role: "research" });
     await stopFleet();
     assert.equal(m.status, "ready");
     // A person (and so EVE, which acts under a person's grant) cannot forge a machine's report.
@@ -70,8 +73,8 @@ test("foundry: success needs evidence — an accepted task and a check that exit
     const { id } = await ada.mutation(api.foundry.start, { text: TEXT });
     const stopFleet = fakeFleet(fleet, id);
     try {
-      const m = await ada.action(api.fleet.provision, { objectiveId: id, role: "implementation" });
-      const run = await ada.action(api.fleet.run, { machineId: m.machineId, role: "implementation", instructions: "Write add.sh that adds two integers.", requiredOutput: "add.sh" });
+      const m = await act(ada, api.fleet.provision, { objectiveId: id, role: "implementation" });
+      const run = await act(ada, api.fleet.run, { machineId: m.machineId, role: "implementation", instructions: "Write add.sh that adds two integers.", requiredOutput: "add.sh" });
       assert.equal(run.status, "awaiting_review");
       assert.deepEqual(run.files, ["add.sh"]);
       assert.match(run.note, /not acceptance/);
@@ -79,7 +82,7 @@ test("foundry: success needs evidence — an accepted task and a check that exit
       await rejects(ada.mutation(api.fleet.finish, { objectiveId: id, accomplished: true, summary: "trust me" }), "FAILED_PRECONDITION");
       await ada.mutation(api.fleet.review, { taskId: run.taskId, decision: "accept", notes: "read add.sh" });
       await rejects(ada.mutation(api.fleet.finish, { objectiveId: id, accomplished: true, summary: "accepted but never ran it" }), "FAILED_PRECONDITION");
-      const check = await ada.action(api.fleet.verify, { machineId: m.machineId, command: "sh add.sh 2 40" });
+      const check = await act(ada, api.fleet.verify, { machineId: m.machineId, command: "sh add.sh 2 40" });
       assert.deepEqual([check.exitCode, check.stdout], [0, "42\n"]);
       // The artifact was captured into FeltDB and is readable by EVE's capability.
       const file = await ada.query(api.fleet.readArtifact, { machineId: m.machineId, path: "/work/add.sh" });
@@ -88,13 +91,13 @@ test("foundry: success needs evidence — an accepted task and a check that exit
       assert.equal(done.status, "accomplished");
     } finally { await stopFleet(); }
     // The journal recorded every step with who did it, in order.
-    const d = await ada.query(api.foundry.detail, { id });
+    const d: any = await ada.query(api.foundry.detail, { id });
     const types = d.journal.map((e: any) => e.type);
     for (const step of ["objective.started", "machine.provision", "machine.ready", "task.assigned", "task.finished", "task.reviewed", "check.started", "check.finished", "objective.finished"]) assert.ok(types.includes(step), `journal has ${step}`);
     assert.equal(d.journal.find((e: any) => e.type === "machine.ready").actor, "component:fleet");
     assert.deepEqual(d.journal.map((e: any) => e.seq), [...d.journal.map((e: any) => e.seq)].sort((a: number, b: number) => a - b));
     await t.restart();
-    assert.equal((await t.as(ADA, { tenant: d.objective.workspaceId }).query(api.foundry.detail, { id })).objective.status, "accomplished", "durable across a restart");
+    assert.equal(((await t.as(ADA, { tenant: d.objective.workspaceId }).query(api.foundry.detail, { id })) as any).objective.status, "accomplished", "durable across a restart");
   } finally { await t.close(); }
 });
 
@@ -104,11 +107,11 @@ test("foundry: inputs come from captured artifacts, never from a path EVE made u
     const { id } = await ada.mutation(api.foundry.start, { text: TEXT });
     const stopFleet = fakeFleet(fleet, id);
     try {
-      const a = await ada.action(api.fleet.provision, { objectiveId: id, role: "research" });
-      const research = await ada.action(api.fleet.run, { machineId: a.machineId, role: "research", instructions: "Describe the interface.", requiredOutput: "findings.md" });
-      const b = await ada.action(api.fleet.provision, { objectiveId: id, role: "implementation" });
-      await rejects(ada.action(api.fleet.run, { machineId: b.machineId, role: "implementation", instructions: "Implement it from the findings.", requiredOutput: "add.sh", inputs: [{ taskId: research.taskId, path: "secrets.txt" }] }), "NOT_FOUND");
-      const ok = await ada.action(api.fleet.run, { machineId: b.machineId, role: "implementation", instructions: "Implement it from the findings.", requiredOutput: "add.sh", inputs: [{ taskId: research.taskId, path: "findings.md" }] });
+      const a = await act(ada, api.fleet.provision, { objectiveId: id, role: "research" });
+      const research = await act(ada, api.fleet.run, { machineId: a.machineId, role: "research", instructions: "Describe the interface.", requiredOutput: "findings.md" });
+      const b = await act(ada, api.fleet.provision, { objectiveId: id, role: "implementation" });
+      await rejects(act(ada, api.fleet.run, { machineId: b.machineId, role: "implementation", instructions: "Implement it from the findings.", requiredOutput: "add.sh", inputs: [{ taskId: research.taskId, path: "secrets.txt" }] }), "NOT_FOUND");
+      const ok = await act(ada, api.fleet.run, { machineId: b.machineId, role: "implementation", instructions: "Implement it from the findings.", requiredOutput: "add.sh", inputs: [{ taskId: research.taskId, path: "findings.md" }] });
       assert.equal(ok.status, "awaiting_review");
       // Stopping releases the machines; their files stay.
       await ada.mutation(api.foundry.stop, { id });
