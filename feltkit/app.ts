@@ -32,9 +32,20 @@ import { authorize } from "./_authz.js";
  *   admin   also adds the room agent and manages members (FeltKit's tenant.members.manage).
  *   owner   also seeds the sample workspace and renames the workspace (tenant.*).
  */
-const GUEST = ["workspaces.read", "channels.read", "channels.leave", "channels.markRead", "messages.read", "messages.write", "files.read", "files.write", "presence.write"];
-const MEMBER = [...GUEST, "channels.create", "channels.join", "channels.converse", "channels.manage", "plans.read", "activity.read"];
-const ADMIN = [...MEMBER, "agents.manage", "tenant.members.manage"];
+const GUEST_BASE = ["workspaces.read", "channels.read", "channels.leave", "channels.markRead", "messages.read", "messages.write", "files.read", "files.write", "presence.write"];
+// EVE (feltkit/foundry.ts, fleet.ts) is asked in any room, like a colleague: `@eve <objective>`. Asking it needs
+// nothing beyond posting in the room. EVE then works under the grant of the person who asked, so everyone who can
+// post holds the fleet permissions EVE uses; who may *see* the work is the room's rule (feltkit/_foundry.ts).
+const FOUNDRY = ["foundry.read", "foundry.run", "fleet.read", "fleet.operate", "feltkit.agent.read", "feltkit.agent.write"];
+const GUEST = [...GUEST_BASE, ...FOUNDRY];
+// Deploying (feltkit/deploy.ts; Vercel preferred, every FeltKit deploy target available) is an ordinary capability, the
+// same for a person and for EVE: members deploy previews (and artifact-only builds) to a target the workspace
+// authorized; production needs `deploy.production` (owners and admins) on a target that allows it, and an agent's
+// production call also waits for a person's approval of that exact call.
+const MEMBER = [...GUEST, "channels.create", "channels.join", "channels.converse", "channels.manage", "plans.read", "activity.read", "deploy.read", "deploy.preview"];
+// Admins also bring EVE and the fleet into the workspace (FeltKit's activation of an agent's worker), choose which
+// deploy targets it may use, and deploy to production.
+const ADMIN = [...MEMBER, "agents.manage", "tenant.members.manage", "feltkit.workers.write", "deploy.manage", "deploy.production"];
 const OWNER = [...ADMIN, "workspaces.seed", "tenant.*"];
 
 export const app = feltkit({
@@ -64,12 +75,21 @@ export const app = feltkit({
     // PersonalOS's signed events (`interaction.updated`), received as `integration:personalos`: it may
     // only accept them and ask the PersonalOS agent to fetch the update (feltkit/personalos.ts inbound).
     "personalos-events": ["webhooks.receive", "personalos.events"],
+    // EVE, the controller (agent/, feltkit({ eve })): in a workspace it was activated in, it reads and operates
+    // the fleet through the fleet.* capabilities, under the work grant of the person who gave it the objective.
+    // It never reports what a machine did: only the fleet holds fleet.report.
+    eve: ["foundry.read", "fleet.read", "fleet.operate", "feltkit.agent.write", "deploy.read", "deploy.preview", "deploy.production"],
+    // The fleet component (fleet/component.ts): it owns the unkernel machines and reports what they did.
+    fleet: ["foundry.read", "fleet.read", "fleet.report"],
+    // The deployer component (deployer/component.ts): runs FeltKit's deployment on the trusted host and reports what the
+    // platform answered. It alone holds the platforms' credentials and `deploy.report`.
+    deployer: ["deploy.read", "deploy.report"],
     // Operating the deployment (Studio, credentials, jobs). Not a workspace role.
     operator: ["intelligence.*", "credential.*", "configuration.*", "apikeys.*", "webhooks.*", "jobs.*", "schedules.*", "feltkit.operations.*"],
   },
   auth: {
     accounts: { roles: ["person"], password: true, magicLink: true, email: { from: "auth@multiplayer.example" } },
-    tenant: { name: "workspace", roles: ["owner", "admin", "member", "guest", "agent"] },
+    tenant: { name: "workspace", roles: ["owner", "admin", "member", "guest", "agent", "eve", "fleet", "deployer"] },
   },
   // Conversation policy: one function for every call (feltkit/_authz.ts).
   authorize,
@@ -106,6 +126,41 @@ export const app = feltkit({
     configuration: true,
     intelligence: true,
   },
+  // The fleet: unkernel machines (a Linux kernel compiled to WebAssembly) in this process's worker threads. It acts
+  // only through functions, as component:fleet, in a workspace an admin added it to (with EVE).
+  components: {
+    fleet: {
+      entry: "fleet/component.ts",
+      routes: ["/_fleet/"],
+      required: true,
+      principal: { id: "component:fleet", roles: ["fleet"], displayName: "Fleet" },
+      // FX's model key: Studio → Models (an OpenAI-compatible model), or `npx feltkit credential set xai`.
+      credentials: ["xai"],
+      network: "egress",
+      description: "Boots unkernel machines, runs FX and verification commands in them, and reports evidence.",
+    },
+    // The deployer: FeltKit's own deployment (`feltkit deploy --target <platform>`, then `feltkit vercel|cloudflare|fly
+    // deploy`), run on this host for a verified artifact. The platforms' tokens and the deployed app's FeltDB settings
+    // are FeltKit credentials only it declares: they never reach the fleet, FX guests, messages, prompts or sources.
+    deployer: {
+      entry: "deployer/component.ts",
+      routes: ["/_deployer/"],
+      required: false,
+      principal: { id: "component:deployer", roles: ["deployer"], displayName: "Deployer" },
+      credentials: ["vercel", "cloudflare", "fly", "appboundry", "deploy-feltdb"],
+      network: "egress",
+      description: "Deploys verified FeltKit application artifacts with FeltKit's deployment (Vercel preferred).",
+    },
+  },
+  // EVE, the controller: an eve agent FeltKit builds, runs and supervises on this application's Node.
+  eve: {
+    eve: {
+      displayName: "EVE",
+      roles: ["eve"],
+      tenantRole: "eve",
+      capabilities: ["fleet.*", "deploy.*"],
+    },
+  },
 });
 
 // ── Identity ────────────────────────────────────────────────────────────────
@@ -128,7 +183,7 @@ export const participants = app.collection("participants", {
 
 // ── Workspace data ──────────────────────────────────────────────────────────
 
-export const ROLES = ["owner", "admin", "member", "guest", "agent"] as const;
+export const ROLES = ["owner", "admin", "member", "guest", "agent", "eve", "fleet", "deployer"] as const;
 export type WorkspaceRole = (typeof ROLES)[number];
 
 /** Workspace-scoped data: FeltKit stamps the session's workspace into workspaceId and filters every read and write by it. */
@@ -175,6 +230,10 @@ export const messages = app.collection("messages", {
   mentions: s.array(s.string()),
   attachments: s.array(AttachmentRef),
   sharedObjectId: s.optional(s.string()),
+  /** A request to EVE made by this message (`@eve …`): its objective, shown in the room where it was asked. */
+  objectiveId: s.optional(s.string()),
+  /** A deployment this message announces: the room shows its record, live, under it. */
+  deploymentId: s.optional(s.string()),
   createdAt: s.number(),
   editedAt: s.optional(s.number()),
   deletedAt: s.optional(s.number()),
@@ -307,3 +366,176 @@ export const personalosApi = app.integration("personalos", {
     cancel: { method: "POST", path: "/api/mutation/interactions:cancel", input: { args: s.record(s.unknown()) }, output: Wrapped, effect: "consequential", access: "personalos.call", description: "The requester withdraws an interaction." },
   },
 });
+
+// ── EVE Foundry: objectives, machines, tasks, evidence (feltkit/foundry.ts, fleet.ts, reports.ts) ──────────
+
+const actor = s.object({ id: s.string(), type: s.string(), name: s.optional(s.string()) });
+
+/** Machines that may run at once in a workspace, each one's guest memory, and objectives at once. */
+export const LIMITS = { machines: 3, memoryMiB: 256, objectives: 1 } as const;
+
+/** An objective given to EVE, and how it ended. `accomplished` is EVE's verdict, admitted only with evidence. */
+export const objectives = app.collection("objectives", {
+  workspaceId: s.string(),
+  text: s.string({ minLength: 8, maxLength: 4000 }),
+  /** requested: asked in a room, waiting for the asker's session to hand it to EVE. */
+  status: s.enum(["requested", "running", "accomplished", "incomplete", "failed", "stopped"]),
+  /** The room and message it was asked in (its visibility follows the room), and who asked (a participant). */
+  channelId: s.optional(s.string()),
+  messageId: s.optional(s.string()),
+  requestedBy: s.optional(s.string()),
+  /** Asked in the thread of an earlier objective: EVE may build on its files and deployments. */
+  follows: s.optional(s.string()),
+  accomplished: s.optional(s.boolean()),
+  summary: s.optional(s.string({ maxLength: 4000 })),
+  sessionId: s.optional(s.string()),
+  createdBy: actor,
+  createdAt: s.number(),
+  finishedAt: s.optional(s.number()),
+}, { ...WS, indexes: [{ fields: ["status"] }, { fields: ["createdAt"] }] });
+
+/** An unkernel machine, one per task. Its state is what the fleet reported, never what EVE assumed. */
+export const machines = app.collection("machines", {
+  workspaceId: s.string(),
+  objectiveId: s.ref(objectives),
+  role: s.string({ minLength: 2, maxLength: 40 }),
+  status: s.enum(["booting", "ready", "busy", "stopped", "error", "lost"]),
+  memoryMiB: s.integer(),
+  bootMs: s.optional(s.number()),
+  uname: s.optional(s.string({ maxLength: 400 })),
+  model: s.optional(s.string({ maxLength: 160 })),
+  error: s.optional(s.string({ maxLength: 2000 })),
+  createdAt: s.number(),
+  readyAt: s.optional(s.number()),
+  stoppedAt: s.optional(s.number()),
+}, { ...WS, indexes: [{ fields: ["objectiveId"] }, { fields: ["status"] }] });
+
+/** An assignment to a worker in a machine. `claim` is what the worker said; `review` is EVE's decision from evidence. */
+export const foundryTasks = app.collection("foundryTasks", {
+  workspaceId: s.string(),
+  objectiveId: s.ref(objectives),
+  machineId: s.ref(machines),
+  role: s.string({ minLength: 2, maxLength: 40 }),
+  engine: s.enum(["fx", "script"]),
+  instructions: s.string({ minLength: 8, maxLength: 4000 }),
+  requiredOutput: s.string({ minLength: 2, maxLength: 500 }),
+  script: s.optional(s.string({ maxLength: 8000 })),
+  inputs: s.array(s.object({ taskId: s.string(), path: s.string({ maxLength: 300 }) }), { maxItems: 10 }),
+  status: s.enum(["running", "awaiting_review", "accepted", "revise", "retry", "failed", "interrupted"]),
+  ok: s.optional(s.boolean()),
+  exitCode: s.optional(s.nullable(s.number())),
+  durationMs: s.optional(s.number()),
+  error: s.optional(s.string({ maxLength: 2000 })),
+  claim: s.optional(s.string({ maxLength: 4000 })),
+  steps: s.optional(s.number()),
+  files: s.array(s.string(), { maxItems: 200 }),
+  review: s.optional(s.object({ decision: s.enum(["accept", "revise", "retry", "fail"]), notes: s.string({ maxLength: 2000 }), at: s.number() })),
+  createdAt: s.number(),
+  finishedAt: s.optional(s.number()),
+}, { ...WS, indexes: [{ fields: ["objectiveId"] }, { fields: ["machineId"] }, { fields: ["status"] }] });
+
+/** A command EVE ran inside a machine to test an artifact, and exactly what came back. */
+export const checks = app.collection("checks", {
+  workspaceId: s.string(),
+  objectiveId: s.ref(objectives),
+  machineId: s.ref(machines),
+  taskId: s.optional(s.string()),
+  command: s.string({ minLength: 1, maxLength: 400 }),
+  status: s.enum(["running", "done", "error"]),
+  exitCode: s.optional(s.nullable(s.number())),
+  stdout: s.optional(s.string({ maxLength: 8000 })),
+  stderr: s.optional(s.string({ maxLength: 4000 })),
+  durationMs: s.optional(s.number()),
+  createdAt: s.number(),
+}, { ...WS, indexes: [{ fields: ["objectiveId"] }, { fields: ["machineId"] }] });
+
+/**
+ * A file a worker wrote, captured from the machine's /work with its SHA-256. It outlives its machine: EVE and
+ * people read it here, and a later task receives it as an input from here, never from a host path.
+ */
+export const artifacts = app.collection("artifacts", {
+  workspaceId: s.string(),
+  objectiveId: s.ref(objectives),
+  machineId: s.ref(machines),
+  taskId: s.optional(s.string()),
+  path: s.string({ minLength: 1, maxLength: 300 }),
+  bytes: s.integer(),
+  sha256: s.string(),
+  text: s.string({ maxLength: 16000 }),
+  truncated: s.boolean(),
+  capturedAt: s.number(),
+}, { ...WS, unique: [["machineId", "path"]], indexes: [{ fields: ["objectiveId"] }] });
+
+/** Every step of every objective, in order, committed with the change it describes: the Board's record. */
+export const journal = app.auditTrail("journal", { subjects: ["objective"] as const, tenant: true });
+
+// ── Deploying (feltkit/deploy.ts, deployer/component.ts) ─────────────────────
+
+/** FeltKit's deploy targets (`feltkit deploy --target`). Vercel is the preferred one. */
+export const PLATFORMS = ["vercel", "cloudflare", "fly", "appboundry", "container", "hosted", "self-hosted", "appboundry-self-hosted"] as const;
+
+/**
+ * A place this workspace authorized deployments to: one of FeltKit's deploy targets, with what that target needs
+ * (a Vercel project and team, a Fly organization, an AppBoundry portal…). Removing it (revokedAt) stops new
+ * deployments at once. Production is allowed only where an admin said so. Credentials are the environment's
+ * (`feltkit credential set vercel`…), never stored here.
+ */
+export const deployTargets = app.collection("deployTargets", {
+  workspaceId: s.string(),
+  name: s.string({ minLength: 1, maxLength: 80 }),
+  platform: s.enum(PLATFORMS),
+  /** Vercel: the project and team (what `vercel link` records). */
+  projectId: s.optional(s.string({ maxLength: 120 })),
+  orgId: s.optional(s.string({ maxLength: 120 })),
+  /** Fly.io: the organization new apps are created in. Cloudflare: the account. AppBoundry: the portal and host. */
+  flyOrg: s.optional(s.string({ maxLength: 120 })),
+  cloudflareAccountId: s.optional(s.string({ maxLength: 120 })),
+  appboundryUrl: s.optional(s.string({ maxLength: 300 })),
+  appboundryHost: s.optional(s.string({ maxLength: 120 })),
+  allowProduction: s.boolean(),
+  addedBy: actor,
+  createdAt: s.number(),
+  revokedAt: s.optional(s.number()),
+  revokedBy: s.optional(actor),
+}, { ...WS, indexes: [{ fields: ["workspaceId"] }] });
+
+/**
+ * One deployment, from the request to what the platform answered: who asked (a person, or EVE for a person), under
+ * which authority, which verified artifact (with its digest), which FeltKit operation ran, and the provider's
+ * identifiers. Unknown outcomes stay unknown until reconciled; they are never retried blindly. Artifact-only targets
+ * (container, hosted, self-hosted) end `built`: FeltKit verified the artifact, and there is nothing remote to confirm.
+ */
+export const deployments = app.collection("deployments", {
+  workspaceId: s.string(),
+  status: s.enum(["requested", "validating", "submitted", "ready", "built", "failed", "canceled", "unknown"]),
+  environment: s.enum(["preview", "production"]),
+  targetId: s.ref(deployTargets),
+  target: s.object({ name: s.string(), platform: s.string(), projectId: s.optional(s.string()) }),
+  source: s.object({
+    taskId: s.string(),
+    objectiveId: s.string(),
+    files: s.array(s.object({ path: s.string(), sha256: s.string(), bytes: s.integer() }), { maxItems: 200 }),
+    digest: s.string(),
+  }),
+  initiatedBy: s.object({ type: s.enum(["human", "eve"]), id: s.string(), name: s.optional(s.string()), onBehalfOf: s.optional(s.object({ id: s.string(), type: s.optional(s.string()) })) }),
+  authorization: s.object({
+    capability: s.string(),
+    permission: s.string(),
+    grantRef: s.optional(s.string()),
+    approvalRef: s.optional(s.string()),
+    delegationId: s.optional(s.string()),
+  }),
+  operation: s.object({ feltkit: s.string(), steps: s.array(s.string()) }),
+  channelId: s.optional(s.string()),
+  messageId: s.optional(s.string()),
+  providerDeploymentId: s.optional(s.string()),
+  url: s.optional(s.string({ maxLength: 500 })),
+  inspectorUrl: s.optional(s.string({ maxLength: 500 })),
+  log: s.optional(s.string({ maxLength: 8000 })),
+  failure: s.optional(s.object({ code: s.string(), message: s.string({ maxLength: 2000 }) })),
+  requestedAt: s.number(),
+  submittedAt: s.optional(s.number()),
+  completedAt: s.optional(s.number()),
+  publishedAt: s.optional(s.number()),
+  reconciledAt: s.optional(s.number()),
+}, { ...WS, indexes: [{ fields: ["status"] }, { fields: ["requestedAt"] }, { fields: ["targetId"] }] });

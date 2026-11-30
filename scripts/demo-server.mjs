@@ -8,7 +8,9 @@
  * through the app's own functions (scripts/demo-seed.ts). Every FeltKit starter ships this same file.
  *
  * DEMO ONLY. Every visitor acts as a dev user, with that user's roles, on one shared copy of the data.
- * Do not give a demo deployment real provider keys, credentials or customer data.
+ * Do not give a demo deployment real provider keys, credentials or customer data. Studio is offered in the app only to
+ * whoever knows DEMO_ADMIN_PASSPHRASE (set it as a deployment secret); visitors can still deploy, as Ada, to the deploy
+ * targets the owner authorized, with the keys the owner entered: use a throwaway Vercel project and token.
  *
  *   PORT=8080 npm run start:demo                 listen on 8080 (default: FeltKit's, from 3000)
  *   HOST=127.0.0.1 npm run start:demo            interface (default 0.0.0.0)
@@ -27,7 +29,8 @@ if (process.env.FELTKIT_ENV && process.env.FELTKIT_ENV !== "development") {
   process.exit(1);
 }
 const args = [feltkit, "start", "--env", "development", "--host", process.env.HOST ?? "0.0.0.0", ...process.argv.slice(2)];
-const server = spawn(process.execPath, args, { cwd: root, stdio: ["inherit", "pipe", "inherit"] });
+// Every visitor is a dev user here: feltkit/admin.ts offers Studio only with DEMO_ADMIN_PASSPHRASE.
+const server = spawn(process.execPath, args, { cwd: root, stdio: ["inherit", "pipe", "inherit"], env: { ...process.env, MULTIPLAYER_PUBLIC_DEMO: "1" } });
 for (const signal of ["SIGINT", "SIGTERM"]) process.on(signal, () => server.kill(signal));
 server.on("exit", (code, signal) => process.exit(code ?? (signal ? 1 : 0)));
 

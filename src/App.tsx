@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import {
-  AcceptInvitation, CreateTenant, SignIn,
+  AcceptInvitation, AuthNotices, CreateTenant, SignIn, VerifyEmailBanner,
   useAuth, useAuthRedirect, useConnectionState, useFeltKit, useMutation, useQueryState, useTenant,
 } from "@feltdb/feltkit/react";
 import { api } from "../feltkit/_generated/api";
@@ -24,19 +24,22 @@ export function App() {
   // Development: ?as=<dev user> signs this browser in as that identity (two windows, two people).
   // Otherwise, signed out with dev users on offer (development, or a demo deployment), sign in as the
   // first one so the app opens ready to use instead of on the sign-in page.
+  // Never on an invitation link: the invitee must sign in (or sign up) as themselves, not as a dev user.
   const tried = useRef(false);
   useEffect(() => {
-    const wanted = new URLSearchParams(location.search).get("as") ?? (auth.user ? null : auth.session?.devUsers?.[0]?.id);
+    const invited = redirect?.kind === "invitation" || location.hash.includes("feltkit-invitation=");
+    const explicit = new URLSearchParams(location.search).get("as");
+    const wanted = explicit ?? (auth.user || invited ? null : auth.session?.devUsers?.[0]?.id);
     if (!auth.session || tried.current || !wanted || auth.user?.id === wanted) return;
     if (!auth.session.devUsers?.some((u) => u.id === wanted)) return;
     tried.current = true;
     void client.signInAsDevUser(wanted).catch(toasts.error);
-  }, [auth.session, auth.user?.id]);
+  }, [auth.session, auth.user?.id, redirect?.kind]);
 
   const brand = { name: "Multiplayer", logo: "/logo.svg" };
   if (auth.loading) return <div className="center muted" role="status">Connecting…</div>;
   // An invitation link: FeltKit shows it, asks to sign in first if needed, and switches to the workspace.
-  if (redirect?.kind === "invitation") return <div className="signed-out"><AcceptInvitation brand={brand} onAccepted={() => toasts.info("You joined the workspace.")} /><Toasts {...toasts} /></div>;
+  if (redirect?.kind === "invitation") return <div className="signed-out">{auth.user && <><AuthNotices /><VerifyEmailBanner /></>}<AcceptInvitation brand={brand} onAccepted={() => toasts.info("You joined the workspace.")} /><Toasts {...toasts} /></div>;
   if (!auth.user) return <div className="signed-out"><SignIn brand={brand} /><Toasts {...toasts} /></div>;
   if (seeding || tenant.loading) return <div className="center muted" role="status">{seeding ? "Setting up the sample workspace…" : "Loading your workspaces…"}</div>;
   if (!tenant.current) return <><Onboarding onSeeding={setSeeding} toasts={toasts} /><Toasts {...toasts} /></>;
@@ -67,8 +70,7 @@ function Onboarding({ onSeeding, toasts }: { onSeeding: (on: boolean) => void; t
     onSeeding(true);
     try {
       await client.createTenant("Northwind Labs");
-      // The room agent (app.agent "assistant", an identity FeltKit knows) joins as a FeltKit member with the role "agent".
-      await client.addMember("assistant", "agent").catch((e) => toasts.error(`@assistant could not be added: ${e.message}`));
+      // EVE, the room agent, joins when the owner's session opens the workspace (src/Foundry.tsx useEnsureEve).
       await client.mutation(api.me.ensure, {});
       await client.mutation(api.demo.seed, {});
     } catch (e) {
@@ -86,7 +88,7 @@ function Onboarding({ onSeeding, toasts }: { onSeeding: (on: boolean) => void; t
         <section className="demo-box">
           <div>
             <h2>Explore a sample workspace</h2>
-            <p className="muted">Northwind Labs: four colleagues mid-way through planning a launch, a private channel, a DM waiting for you, and the @assistant room agent.</p>
+            <p className="muted">Northwind Labs: four colleagues mid-way through planning a launch, a private channel, a DM waiting for you, and EVE, the room agent: ask <strong>@eve</strong> for work in any room.</p>
           </div>
           <button className="secondary" onClick={() => void sample()}>Open sample workspace</button>
         </section>

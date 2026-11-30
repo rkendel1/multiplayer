@@ -1,0 +1,26 @@
+#!/bin/sh
+# A stand-in for the Vercel CLI, for tests and demos without a Vercel account. FeltKit runs whatever
+# FELTKIT_VERCEL_CLI names (its supported override), so FeltKit's deployment runs unchanged against it.
+# It prints what `vercel` prints, records each call (never a value) in calls.log beside it, and checks
+# that a token was given the way the real CLI takes it (VERCEL_TOKEN), never on the command line.
+# A file named `fail` beside it makes `deploy` fail like a build error; `hang` makes it hang after Vercel accepted it.
+here=$(cd "$(dirname "$0")" && pwd)
+echo "$(date +%s) $* token:${VERCEL_TOKEN:+set}" >> "$here/calls.log"
+[ -n "$VERCEL_TOKEN" ] || { echo "Error: No existing credentials found. Please run \`vercel login\` or pass \"--token\"" >&2; exit 1; }
+case "$1" in
+  env) cat > /dev/null; echo "✅  Added Environment Variable $3 to Project"; exit 0;;
+  deploy)
+    [ -f .vercel/project.json ] || { echo "Error: Your codebase isn't linked to a project on Vercel." >&2; exit 1; }
+    id="dpl$(date +%s%N | tail -c 9)"
+    echo "Vercel CLI 50.1.0"
+    echo "🔍  Inspect: https://vercel.com/acme/launch-countdown/$id [1s]"
+    if [ -f "$here/fail" ]; then echo "Error: Command \"npm run build\" exited with 1" >&2; exit 1; fi
+    if [ -f "$here/hang" ]; then sleep 3600; fi
+    case " $* " in
+      *" --prod "*) echo "✅  Production: https://launch-countdown.vercel.app [32s]";;
+      *) echo "✅  Preview: https://launch-countdown-$id-acme.vercel.app [32s]";;
+    esac
+    exit 0;;
+  inspect) echo "  General"; echo "    id		$2"; echo "    url		https://launch-countdown-$2-acme.vercel.app"; echo "    status	● Ready"; exit 0;;
+esac
+echo "Error: unknown command $1" >&2; exit 1

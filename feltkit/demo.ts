@@ -86,7 +86,7 @@ export const seed = app.mutation({
     const dmIds = [owner.id, ids.maya].sort();
     const dm = await ctx.db.insert(channels, { workspaceId: ws, kind: "dm", name: "dm", dmKey: dmIds.join(","), createdBy: ids.maya, createdAt: now });
     for (const pid of dmIds) await joinChannel(ctx, ws, dm, pid);
-    await post(dm, "maya", "Hey! Could you take a look at #launch-q1 and ask @assistant to summarize it into a project plan?");
+    await post(dm, "maya", "Hey! Could you ask @eve in #launch-q1 to build the pricing calculator script and prove it works?");
     await record(ctx, ws, owner.id, "workspace.created", `${owner.displayName} set up the sample workspace`, ws);
     return ws;
   },
