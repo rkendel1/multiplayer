@@ -33,7 +33,7 @@ export interface Ctx {
   readonly db: DatabaseReader;
 }
 
-const RANK: Record<WorkspaceRole, number> = { guest: 1, agent: 1, eve: 1, fleet: 1, member: 2, admin: 3, owner: 4 };
+const RANK: Record<WorkspaceRole, number> = { guest: 1, agent: 1, eve: 1, fleet: 1, deployer: 1, member: 2, admin: 3, owner: 4 };
 
 /** Whether a workspace role ranks at least `min` (for what the UI offers; permissions decide access). */
 export function atLeast(role: string, min: WorkspaceRole): boolean {
@@ -48,7 +48,9 @@ const UNSCOPED = new Set(["me:get", "me:ensure", "me:updateProfile", "inbox:list
   "me:delegations", "me:delegate", "me:revokeDelegation",
   // PersonalOS's verified events arrive as integration:personalos, in no workspace; its role holds only
   // personalos.events, and the handler only asks the agent (a workspace member) to fetch the update.
-  "personalos:inbound"]);
+  "personalos:inbound",
+  // An operator opening Studio (feltkit/admin.ts): app-level, not a workspace's; `feltkit.operations.read` decides.
+  "admin:studio"]);
 /** Mutations on a conversation that a caller who has not joined it may make. */
 const NON_MEMBER_WRITES = new Set(["channels:join", "channels:markRead", "channels:leave", "messages:remove"]);
 /** The room agent's run (app.agent, as the agent's principal): only the agent a request was made to works it. */
@@ -84,7 +86,7 @@ async function target(r: AuthorizeRequest): Promise<Target | null> {
  * collections are tenant-scoped, so another workspace's objective does not exist for it), and the roles decide what
  * it may do. EVE (its worker) and the fleet (component:fleet) take part without a participant profile.
  */
-const FOUNDRY = /^(foundry|fleet|reports):/;
+const FOUNDRY = /^(foundry|fleet|reports|deploy):/;
 
 export const authorize: AuthorizeHook = async (r) => {
   if (UNSCOPED.has(r.function)) return true;

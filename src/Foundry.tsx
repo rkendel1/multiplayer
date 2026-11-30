@@ -13,6 +13,7 @@ import type { EveFact } from "@feltdb/feltkit/client";
 import { useFeltKit, useMutation, useQueryState } from "@feltdb/feltkit/react";
 import { api } from "../feltkit/_generated/api";
 import type { useToasts } from "./ui";
+import { DeployPanel } from "./Deploy";
 
 type Toasts = ReturnType<typeof useToasts>;
 const AGENT = "eve";
@@ -34,7 +35,10 @@ export function useEnsureEve(workspaceId: string, isAdmin: boolean, hasEve: bool
     void (async () => {
       const status = await client.eve(AGENT).status();
       if (!status.activated) await client.eve(AGENT).activate();
-      await client.addMember("component:fleet", "fleet").catch((e: any) => { if (e?.code !== "CONFLICT" && !/already/i.test(String(e?.message))) throw e; });
+      // The fleet runs EVE's machines; the deployer runs FeltKit's deployments (it alone holds the platforms' tokens).
+      for (const [id, role] of [["component:fleet", "fleet"], ["component:deployer", "deployer"]]) {
+        await client.addMember(id, role).catch((e: any) => { if (e?.code !== "CONFLICT" && !/already/i.test(String(e?.message))) throw e; });
+      }
       await enable({});
     })().catch((e) => { enabling.delete(workspaceId); toasts.error(`EVE could not join this workspace: ${e?.message ?? e}`); });
   }, [workspaceId, isAdmin, hasEve]);
@@ -112,7 +116,7 @@ export function EveRequest({ id, me, toasts }: { id: string; me: { id: string };
             <button role="tab" aria-selected={tab === "work"} className={tab === "work" ? "on" : ""} onClick={() => setTab("work")}>Work</button>
             <button role="tab" aria-selected={tab === "board"} className={tab === "board" ? "on" : ""} onClick={() => setTab("board")}>Board</button>
           </div>
-          {tab === "work" ? <Pipeline data={data} /> : <ObjectiveBoard id={id} />}
+          {tab === "work" ? <Pipeline data={data} toasts={toasts} /> : <ObjectiveBoard id={id} />}
         </div>
       ) : null}
     </section>
@@ -153,7 +157,7 @@ function useElapsed(from: number, to?: number | null) {
   return Math.max(0, Math.round(((to ?? now) - from) / 1000));
 }
 
-function Pipeline({ data }: { data: any }) {
+function Pipeline({ data, toasts }: { data: any; toasts: Toasts }) {
   const [file, setFile] = useState<string | null>(null);
   const o = data.objective;
   const machineOf = (mid: string) => data.machines.find((m: any) => m.id === mid);
@@ -214,6 +218,7 @@ function Pipeline({ data }: { data: any }) {
                 </div>
               ))}
               {t.review ? <div className={`ef-review ${t.review.decision}`}><strong>EVE: {t.review.decision}</strong> — {t.review.notes}</div> : null}
+              {t.status === "accepted" ? <DeployPanel taskId={t.id} toasts={toasts} /> : null}
             </li>
           );
         })}
@@ -229,8 +234,8 @@ function Labeled({ label, children }: { label: string; children: ReactNode }) {
 
 // ── The Board ─────────────────────────────────────────────────────────────────────────────────────────────────────
 
-type Lane = "People" | "EVE" | "Model" | "FeltKit" | "AppPort" | "Fleet" | "unkernel" | "FX" | "Script" | "FeltDB";
-export const LANES: Lane[] = ["People", "EVE", "Model", "FeltKit", "AppPort", "Fleet", "unkernel", "FX", "Script", "FeltDB"];
+type Lane = "People" | "EVE" | "Model" | "FeltKit" | "AppPort" | "Fleet" | "unkernel" | "FX" | "Script" | "Deployer" | "Platform" | "FeltDB";
+export const LANES: Lane[] = ["People", "EVE", "Model", "FeltKit", "AppPort", "Fleet", "unkernel", "FX", "Script", "Deployer", "Platform", "FeltDB"];
 type Hop = { lane: Lane; who?: string; text: string; tone?: "ok" | "bad" };
 type Row = { key: string; at: number | null; approx?: boolean; kind: string; tone: string; hops: Hop[]; detail?: string; code?: string; objective: string };
 
@@ -270,6 +275,14 @@ function journalRow(e: any, objective: string): Row {
     case "machine.stopped": return { ...base, kind: "Machine stopped", tone: "machine", hops: [{ lane: "Fleet", text: "stopped" }, { lane: "unkernel", text: "halted; files kept in FeltDB" }] };
     case "objective.finished": return { ...base, kind: d.accomplished ? "Accomplished" : "Not accomplished", tone: d.accomplished ? "ok" : "warn", hops: [{ lane: "EVE", text: d.accomplished ? "claimed success" : "closed without success" }, { lane: "FeltKit", text: d.accomplished ? "evidence gate passed: accepted task + exit 0" : "no gate needed", tone: d.accomplished ? "ok" : undefined }, { lane: "FeltDB", text: "recorded the verdict" }], detail: d.summary };
     case "objective.stopped": return { ...base, kind: "Stopped", tone: "warn", hops: [{ lane: "People", who: person, text: "stopped it" }, { lane: "Fleet", text: "releases machines" }] };
+    case "deploy.requested": return { ...base, kind: "Deploy requested", tone: "call", hops: [{ lane: d.by?.startsWith("worker:") ? "EVE" : "People", who: d.by?.startsWith("worker:") ? undefined : person, text: `asked ${d.environment === "production" ? "deploy.production" : "deploy.preview"}` }, { lane: "FeltKit", text: "checked artifact + target" }, { lane: "AppPort", text: "checked grant" }, { lane: "FeltDB", text: "recorded work for the deployer" }], detail: `${d.target} (${d.platform}) · artifact ${String(d.digest ?? "").slice(0, 12)}` };
+    case "deploy.validating": return { ...base, kind: "Deploy: building", tone: "machine", hops: [{ lane: "Deployer", text: d.step }, { lane: "FeltKit", text: "build + boot check" }] };
+    case "deploy.submitted": return { ...base, kind: "Deploy: submitted", tone: "call", hops: [{ lane: "Deployer", text: d.step }, { lane: "Platform", text: "accepted the request" }] };
+    case "deploy.ready": return { ...base, kind: "Deployed", tone: "ok", hops: [{ lane: "Platform", text: "confirmed ready", tone: "ok" }, { lane: "Deployer", text: "reported" }, { lane: "FeltDB", text: "recorded + published to the room" }], detail: d.url };
+    case "deploy.built": return { ...base, kind: "Built", tone: "ok", hops: [{ lane: "FeltKit", text: "artifact built and verified", tone: "ok" }, { lane: "FeltDB", text: "recorded" }] };
+    case "deploy.failed": return { ...base, kind: "Deploy failed", tone: "bad", hops: [{ lane: "Platform", text: "failed", tone: "bad" }, { lane: "Deployer", text: "reported its words" }], detail: d.failure };
+    case "deploy.unknown": return { ...base, kind: "Deploy unknown", tone: "warn", hops: [{ lane: "Deployer", text: "outcome unknown", tone: "bad" }, { lane: "FeltDB", text: "blocks a blind redeploy" }], detail: d.failure };
+    case "deploy.reconcile": return { ...base, kind: "Reconcile", tone: "call", hops: [{ lane: "People", who: person, text: "asked the platform" }, { lane: "Deployer", text: "looks it up" }] };
     case "objective.failed": return { ...base, kind: "Failed", tone: "bad", hops: [{ lane: "FeltKit", text: "objective failed", tone: "bad" }], detail: d.reason };
     default: return { ...base, kind: e.type, tone: "", hops: [{ lane: "FeltDB", text: e.type }], detail: short(d) };
   }

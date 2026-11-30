@@ -110,8 +110,12 @@ export async function ensureEveParticipant(ctx: any): Promise<string | null> {
 export async function requestFromMessage(ctx: any, channel: { id: string; workspaceId: string }, message: { id: string; text: string }, asker: { id: string; principalId: string; displayName: string }, eveId: string) {
   const text = message.text.replace(new RegExp(`(^|\\s)@(${EVE_HANDLE}|assistant)\\b[,:]?`, "gi"), " ").replace(/\s+/g, " ").trim();
   if (text.length < 8) return null;
+  // Asked in the thread of an earlier request: a follow-up, which may build on that objective's files and deployments.
+  const sent = await ctx.db.get(messages, message.id);
+  const root = sent?.rootId ? await ctx.db.get(messages, sent.rootId) : null;
+  const follows = root?.objectiveId ?? undefined;
   const id = await ctx.db.insert(objectives, {
-    workspaceId: channel.workspaceId, text: text.slice(0, 4000), status: "requested", channelId: channel.id, messageId: message.id, requestedBy: asker.id,
+    workspaceId: channel.workspaceId, text: text.slice(0, 4000), status: "requested", channelId: channel.id, messageId: message.id, requestedBy: asker.id, ...(follows ? { follows } : {}),
     createdBy: { id: asker.principalId, type: "person", name: asker.displayName }, createdAt: now(),
   });
   await ctx.db.patch(messages, message.id, { objectiveId: id });

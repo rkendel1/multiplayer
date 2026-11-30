@@ -12,6 +12,7 @@ import { LIMITS, activity, app, artifacts, channels, checks, foundryTasks as tas
 import { actorOf, ensureEveParticipant, eveSays, liveMachines, note, now, releaseAll, visibleTo } from "./_foundry.js";
 import { loadWorkspace } from "./_authz.js";
 import { record } from "./_util.js";
+import { ensureDeployParticipant } from "./deploy.js";
 
 async function requireVisible(ctx: any, id: string) {
   const o = await ctx.db.get(objectives, id);
@@ -70,6 +71,7 @@ export const enable = app.mutation({
   handler: async (ctx) => {
     const { participant, workspaceId } = await loadWorkspace(ctx);
     const id = (await ensureEveParticipant(ctx)) ?? fail("FAILED_PRECONDITION", "EVE is not a member of this workspace yet: activate it first.");
+    await ensureDeployParticipant(ctx);
     if (!(await ctx.db.find(activity, { type: "agent.added", subjectId: id })).length) {
       await record(ctx, workspaceId, participant.id, "agent.added", `${participant.displayName} added @eve to the workspace`, id);
     }
@@ -93,7 +95,9 @@ export const claim = app.mutation({
     if (running.length >= LIMITS.objectives) fail("FAILED_PRECONDITION", "EVE is working on another objective in this workspace. Try again when it finishes.");
     await ctx.db.patch(objectives, id, { status: "running" });
     await note(ctx, id, "objective.started", { text: o.text.slice(0, 300) });
-    return { id, text: o.text };
+    // A follow-up tells EVE what it builds on: the earlier objective it may read (fleet_objective_state) and use.
+    const context = o.follows ? `\n\nThis follows up objective ${o.follows} (same thread): read it with fleet_objective_state; its tasks' files can be inputs, and its deployments say what is live.` : "";
+    return { id, text: `${o.text}${context}` };
   },
 });
 

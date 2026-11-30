@@ -36,7 +36,7 @@ async function present(ctx: any, list: any[], participantId: string) {
       id: m.id, channelId: m.channelId, seq: m.seq, rootId: m.rootId ?? null, author: await author(m.authorId),
       text: deleted ? "" : m.text, deleted, createdAt: m.createdAt, editedAt: m.editedAt ?? null,
       replyCount: m.replyCount, lastReplyAt: m.lastReplyAt ?? null, mentions: m.mentions,
-      attachments: deleted ? [] : m.attachments, reactions: [...grouped.values()], shared, objectiveId: m.objectiveId ?? null,
+      attachments: deleted ? [] : m.attachments, reactions: [...grouped.values()], shared, objectiveId: m.objectiveId ?? null, deploymentId: m.deploymentId ?? null,
     });
   }
   return out;

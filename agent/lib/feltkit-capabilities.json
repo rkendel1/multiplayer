@@ -1,4 +1,95 @@
 {
+  "deploy.check": {
+    "capability": "deploy.check",
+    "tool": "deploy_check",
+    "description": "Whether a task's files are a deployable, verified FeltKit application, and if not, why.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "taskId": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "taskId"
+      ]
+    },
+    "approval": "none"
+  },
+  "deploy.preview": {
+    "capability": "deploy.preview",
+    "tool": "deploy_preview",
+    "description": "Deploy a verified task's FeltKit application as a preview on an authorized target (Vercel, preferred), or build it for an artifact-only target, with FeltKit's deployment, and wait for the answer. Returns the provider's URL and deployment id only when the platform confirmed it.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "taskId": {
+          "type": "string"
+        },
+        "targetId": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "taskId",
+        "targetId"
+      ]
+    },
+    "approval": "none"
+  },
+  "deploy.production": {
+    "capability": "deploy.production",
+    "tool": "deploy_production",
+    "description": "Deploy a verified task's FeltKit application to production on an authorized target that allows it (Vercel preferred; Cloudflare, Fly.io, AppBoundry), with FeltKit's deployment. An agent's call waits for a person's approval of exactly this call.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "taskId": {
+          "type": "string"
+        },
+        "targetId": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "taskId",
+        "targetId"
+      ]
+    },
+    "approval": "required"
+  },
+  "deploy.status": {
+    "capability": "deploy.status",
+    "tool": "deploy_status",
+    "description": "A deployment's state and what the platform answered: status, URL, inspector URL, provider id, failure.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "id"
+      ]
+    },
+    "approval": "none"
+  },
+  "deploy.targets": {
+    "capability": "deploy.targets",
+    "tool": "deploy_targets",
+    "description": "Where this workspace may deploy (FeltKit deploy targets; Vercel is preferred and listed first): each target's platform, whether it has previews, and whether production is allowed.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    },
+    "approval": "none"
+  },
   "fleet.artifacts.list": {
     "capability": "fleet.artifacts.list",
     "tool": "fleet_artifacts_list",
@@ -136,7 +227,7 @@
   "fleet.objective.state": {
     "capability": "fleet.objective.state",
     "tool": "fleet_objective_state",
-    "description": "The objective with its machines, tasks (and your reviews) and the checks you ran. Use it to re-orient.",
+    "description": "The objective with its machines, tasks (and your reviews), the checks you ran, and its deployments. `follows` names an earlier objective this one builds on: read it the same way. Use it to re-orient.",
     "inputSchema": {
       "type": "object",
       "properties": {

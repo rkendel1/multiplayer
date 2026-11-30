@@ -5,7 +5,7 @@
  * below wait for that report so EVE gets an answer it can act on. What EVE is told is what the fleet recorded.
  */
 import { fail, s } from "@feltdb/feltkit";
-import { LIMITS, app, artifacts, checks, foundryTasks as tasks, machines, objectives } from "./app.js";
+import { LIMITS, app, artifacts, checks, deployments, foundryTasks as tasks, machines, objectives } from "./app.js";
 import { createApi } from "@feltdb/feltkit/client";
 import { eveSays, ws, actorOf, assertCapacity, note, now, releaseAll, requireMachine, requireRunning, waitFor } from "./_foundry.js";
 
@@ -35,16 +35,27 @@ const checkView = s.doc(checks).pick("id", "machineId", "command", "exitCode");
 export const state = app.query({
   access: "fleet.read",
   args: { objectiveId: s.string() },
-  returns: s.object({ objective: objectiveView, machines: s.array(machineView), tasks: s.array(taskView), checks: s.array(checkView), limits: s.object({ machines: s.number(), memoryMiB: s.number() }) }),
-  capability: { name: "fleet.objective.state", description: "The objective with its machines, tasks (and your reviews) and the checks you ran. Use it to re-orient." },
+  returns: s.object({
+    objective: objectiveView,
+    follows: s.optional(s.string()),
+    machines: s.array(machineView),
+    tasks: s.array(taskView),
+    checks: s.array(checkView),
+    deployments: s.array(s.object({ id: s.string(), status: s.string(), environment: s.string(), target: s.string(), platform: s.string(), taskId: s.string(), url: s.optional(s.string()), failure: s.optional(s.string()) })),
+    limits: s.object({ machines: s.number(), memoryMiB: s.number() }),
+  }),
+  capability: { name: "fleet.objective.state", description: "The objective with its machines, tasks (and your reviews), the checks you ran, and its deployments. `follows` names an earlier objective this one builds on: read it the same way. Use it to re-orient." },
   handler: async (ctx, { objectiveId }) => {
     const o = await ctx.db.get(objectives, objectiveId);
     if (!o) fail("NOT_FOUND", `No objective ${objectiveId}.`);
     const ms = await ctx.db.find(machines, { objectiveId });
     const ts = await ctx.db.find(tasks, { objectiveId });
     const cs = await ctx.db.find(checks, { objectiveId });
+    const ds = (await ctx.db.find(deployments, {})).filter((d: any) => d.source.objectiveId === objectiveId);
     return {
       objective: { id: o.id, text: o.text, status: o.status },
+      ...(o.follows ? { follows: o.follows } : {}),
+      deployments: ds.map((d: any) => ({ id: d.id, status: d.status, environment: d.environment, target: d.target.name, platform: d.target.platform, taskId: d.source.taskId, ...(d.url ? { url: d.url } : {}), ...(d.failure ? { failure: d.failure.message.slice(0, 300) } : {}) })),
       machines: ms.map((m: any) => ({ id: m.id, role: m.role, status: m.status, ...(m.bootMs != null ? { bootMs: m.bootMs } : {}), ...(m.uname ? { uname: m.uname } : {}), ...(m.error ? { error: m.error } : {}) })),
       tasks: ts.map((t: any) => ({ id: t.id, role: t.role, machineId: t.machineId, engine: t.engine, status: t.status, requiredOutput: t.requiredOutput, files: t.files, ...(t.review ? { review: t.review.decision } : {}) })),
       checks: cs.map((c: any) => ({ id: c.id, machineId: c.machineId, command: c.command, exitCode: c.exitCode ?? null })),
@@ -111,7 +122,9 @@ export const recordRun = app.mutation({
     const files: Array<{ name: string; content: string; from: string }> = [];
     for (const ref of args.inputs ?? []) {
       const src = await ctx.db.get(tasks, ref.taskId);
-      if (!src || src.objectiveId !== m.objectiveId) fail("NOT_FOUND", `No task ${ref.taskId} in this objective.`);
+      // An input comes from this objective, or from the one it follows up (same thread): building on earlier work.
+      const current = await ctx.db.get(objectives, m.objectiveId);
+      if (!src || (src.objectiveId !== m.objectiveId && src.objectiveId !== current?.follows)) fail("NOT_FOUND", `No task ${ref.taskId} in this objective or the one it follows.`);
       const rel = ref.path.replace(/^\/?work\//, "").replace(/^\/+/, "");
       const [a] = await ctx.db.find(artifacts, { machineId: src.machineId, path: rel }, { limit: 1 });
       if (!a) fail("NOT_FOUND", `Task ${ref.taskId} has no captured file ${rel}.`);

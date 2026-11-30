@@ -425,3 +425,30 @@ mark { background: var(--mention); color: inherit; }
 .ef-board.compact .ef-board-row { grid-template-columns: 86px 130px 1fr; padding: 8px 10px; }
 .ef-request .ef-stage, .ef-request .ef-board { background: var(--surface); }
 @media (max-width: 860px) { .ef-board.compact .ef-board-row { grid-template-columns: 1fr; } }
+
+/* Deployments (src/Deploy.tsx): the card under a message, the panel under an accepted task, targets, history */
+.ef-deploy { margin-top: 8px; border: 1px solid var(--line); border-left: 3px solid var(--line); border-radius: 10px; background: var(--surface-2); padding: 8px 12px; display: flex; flex-direction: column; gap: 4px; max-width: 980px; }
+.ef-deploy.ok { border-left-color: var(--ok); }
+.ef-deploy.bad { border-left-color: var(--danger); }
+.ef-deploy.warn { border-left-color: #d89b2b; }
+.ef-deploy.run { border-left-color: var(--accent); }
+.ef-deploy p { margin: 0; }
+.ef-deploy-url { font: 600 14px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace; overflow-wrap: anywhere; }
+.ef-deploy-facts { display: grid; grid-template-columns: max-content 1fr; gap: 4px 12px; margin: 4px 0 0; }
+.ef-deploy-facts dt { color: var(--muted); }
+.ef-deploy-facts dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+.ef-deploy-panel { display: flex; flex-direction: column; gap: 6px; align-items: flex-start; }
+.ef-deploy-panel > .ef-deploy { align-self: stretch; }
+.ef-deploy-form { display: flex; flex-wrap: wrap; gap: 10px; align-items: end; border: 1px dashed var(--line); border-radius: 10px; padding: 10px; align-self: stretch; }
+.ef-deploy-form .field { min-width: 200px; }
+.ef-targets { list-style: none; padding: 0; margin: 8px 0; display: flex; flex-direction: column; gap: 6px; }
+.ef-targets li { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.ef-target-form { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.ef-target-form input, .ef-target-form select { min-width: 180px; flex: 1; }
+.ef-deploy-list { display: flex; flex-direction: column; gap: 8px; }
+.lane-Deployer { --lane: light-dark(#0f172a, #e2e8f0); }
+.lane-Platform { --lane: light-dark(#000000, #ffffff); }
+.ef-keys { border-collapse: collapse; width: 100%; margin: 8px 0; }
+.ef-keys td { padding: 6px 8px; border-top: 1px solid var(--line); vertical-align: top; }
+.ef-keys td:first-child { white-space: nowrap; }
+@media (max-width: 860px) { .ef-keys td:last-child { display: none; } }

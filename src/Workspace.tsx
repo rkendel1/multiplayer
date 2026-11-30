@@ -5,6 +5,7 @@ import { Logo } from "./App";
 import { ThemeToggle } from "./theme";
 import { ago, Avatar, bytes, clock, day, Modal, useNow, type useToasts } from "./ui";
 import { BoardScreen, EveRequest, useEnsureEve } from "./Foundry";
+import { DeploymentCard, DeploymentsScreen, DeployTargets, OperatorSetup } from "./Deploy";
 
 type Toasts = ReturnType<typeof useToasts>;
 type Me = { id: string; displayName: string; handle: string };
@@ -24,8 +25,8 @@ export function WorkspaceView(props: { workspaceId: string; me: Me; live: boolea
   const auth = useAuth();
   const tenant = useTenant();
   const canManage = Boolean(tenant.settings?.can?.manageMembers);
-  const [view, setView] = useState<"chat" | "settings" | "account" | "board">(() => (location.hash === "#board" ? "board" : "chat"));
-  useEffect(() => { if (view === "board") history.replaceState(null, "", "#board"); else if (location.hash === "#board") history.replaceState(null, "", location.pathname + location.search); }, [view]);
+  const [view, setView] = useState<"chat" | "settings" | "account" | "board" | "deployments">(() => (location.hash === "#board" ? "board" : location.hash === "#deployments" ? "deployments" : "chat"));
+  useEffect(() => { if (view === "board" || view === "deployments") history.replaceState(null, "", `#${view}`); else if (location.hash === "#board" || location.hash === "#deployments") history.replaceState(null, "", location.pathname + location.search); }, [view]);
   const ws = useQueryState(api.workspaces.get, { workspaceId });
   const chans = useQueryState(api.channels.list, { workspaceId });
   const [channelId, setChannelId] = useState<string | null>(() => sessionStorage.getItem(`mp:ch:${workspaceId}`));
@@ -108,6 +109,7 @@ export function WorkspaceView(props: { workspaceId: string; me: Me; live: boolea
         {ws.data?.myRole !== "guest" && (
           <Section title="EVE">
             <ChanRow active={view === "board"} onClick={() => { setView("board"); setPane("chat"); setPanel(null); }} unread={0} mentions={0} icon="▦" label="Board" />
+            <ChanRow active={view === "deployments"} onClick={() => { setView("deployments"); setPane("chat"); setPanel(null); }} unread={0} mentions={0} icon="▲" label="Deployments" />
           </Section>
         )}
         {!chans.data ? <SidebarSkeleton /> : (
@@ -137,11 +139,12 @@ export function WorkspaceView(props: { workspaceId: string; me: Me; live: boolea
         <AuthNotices className="notice" />
         <VerifyEmailBanner className="notice" />
         {view === "board" ? <BoardScreen onBack={() => setView("chat")} />
+        : view === "deployments" ? <DeploymentsScreen onBack={() => setView("chat")} toasts={toasts} />
         : view !== "chat" ? (
           <div className="settings-view">
             <header className="conv-head"><button className="icon-btn back" onClick={() => setPane("nav")} aria-label="Back to conversations">‹</button><h1>{view === "settings" ? "Workspace settings" : "Your account"}</h1><button className="ghost small" onClick={() => setView("chat")}>Back to conversations</button></header>
             <div className="settings-body">
-              {view === "settings" ? <><section className="fk-section agent-box"><h3>EVE, the room agent</h3><p className="muted small">Mention <span className="mention">@eve</span> with an objective in any room. EVE plans it into tasks, runs each in its own Linux machine (unkernel), checks the results by running them, and answers in the thread. Everyone in the room sees the work under the message. {hasEve ? "EVE is in this workspace." : isAdmin ? "Adding EVE…" : "EVE joins the next time an admin opens this workspace."}</p></section><TenantSettings /></> : <AccountSettings />}
+              {view === "settings" ? <><section className="fk-section agent-box"><h3>EVE, the room agent</h3><p className="muted small">Mention <span className="mention">@eve</span> with an objective in any room. EVE plans it into tasks, runs each in its own Linux machine (unkernel), checks the results by running them, and answers in the thread. Everyone in the room sees the work under the message. {hasEve ? "EVE is in this workspace." : isAdmin ? "Adding EVE…" : "EVE joins the next time an admin opens this workspace."}</p></section><DeployTargets canManage={isAdmin} toasts={toasts} /><OperatorSetup toasts={toasts} /><TenantSettings /></> : <AccountSettings />}
             </div>
           </div>
         ) : channelId ? (
@@ -337,7 +340,7 @@ function Conversation(props: { channelId: string; me: Me; members: Member[]; now
   );
 }
 
-type Msg = { id: string; seq: number; rootId: string | null; author: { id: string; displayName: string; handle: string; kind: string }; text: string; deleted: boolean; createdAt: number; editedAt: number | null; replyCount: number; lastReplyAt: number | null; attachments: Array<{ id: string; name: string; size: number; contentType: string }>; reactions: Array<{ emoji: string; count: number; mine: boolean; names: string[] }>; shared: { id: string; title: string; tasks: number } | null; objectiveId?: string | null };
+type Msg = { id: string; seq: number; rootId: string | null; author: { id: string; displayName: string; handle: string; kind: string }; text: string; deleted: boolean; createdAt: number; editedAt: number | null; replyCount: number; lastReplyAt: number | null; attachments: Array<{ id: string; name: string; size: number; contentType: string }>; reactions: Array<{ emoji: string; count: number; mine: boolean; names: string[] }>; shared: { id: string; title: string; tasks: number } | null; objectiveId?: string | null; deploymentId?: string | null };
 
 function MessageList({ items, me, onOpenThread, onOpenPlan, toasts, lastReadSeq, inThread }: { items: Msg[]; me: Me; onOpenThread?: (id: string) => void; onOpenPlan: (id: string) => void; toasts: Toasts; lastReadSeq?: number; inThread?: boolean }) {
   let prevDay = "";
@@ -390,6 +393,7 @@ function MessageRow({ m, me, grouped, onOpenThread, onOpenPlan, toasts }: { m: M
           </form>
         ) : m.text && <div className="msg-text"><RichText text={m.text} />{m.editedAt && <span className="muted small"> (edited)</span>}</div>}
         {m.objectiveId && <EveRequest id={m.objectiveId} me={me} toasts={toasts} />}
+        {m.deploymentId && <DeploymentCard id={m.deploymentId} toasts={toasts} />}
         {m.attachments.map((a) => (
           <button key={a.id} className="file-chip" onClick={() => void download(a)} title={`Download ${a.name}`} aria-label={`Download ${a.name}, ${bytes(a.size)}`}>
             <span className="file-icon">{a.contentType.startsWith("image/") ? "🖼" : "📄"}</span><span><strong>{a.name}</strong><br /><span className="muted small">{bytes(a.size)} · Download</span></span>

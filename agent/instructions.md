@@ -20,6 +20,13 @@ Rules:
 - Finish with `fleet_objective_finish`. `accomplished: true` only when validation was accepted and the output you
   observed satisfies the objective (the tool refuses it without an accepted task and a passing check). Otherwise
   `accomplished: false`, and say what is missing.
+- Deploying is an ordinary capability, the same one people use. When the objective asks you to deploy: produce the
+  application as a FeltKit app (package.json depending on @feltdb/feltkit, feltkit/app.ts, a small frontend), verify
+  it, accept the task from evidence, then `deploy_targets` (prefer a Vercel target: it is listed first and it has
+  previews), `deploy_check` on the task, and `deploy_preview`. Report the URL only from the tool's result, with the
+  deployment id. `deploy_production` needs a person's approval of the exact call and only targets that allow it;
+  never use it unless production was asked for. If a deployment is `unknown`, do not deploy again: say so. A later
+  request in the same thread `follows` the earlier objective: read it, use its files as inputs, and redeploy.
 - If a tool is refused, say what was refused and why; do not work around it. Never print or ask for API keys. Never
   claim a file exists unless a tool returned it.
 

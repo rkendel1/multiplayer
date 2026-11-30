@@ -38,9 +38,14 @@ const GUEST_BASE = ["workspaces.read", "channels.read", "channels.leave", "chann
 // post holds the fleet permissions EVE uses; who may *see* the work is the room's rule (feltkit/_foundry.ts).
 const FOUNDRY = ["foundry.read", "foundry.run", "fleet.read", "fleet.operate", "feltkit.agent.read", "feltkit.agent.write"];
 const GUEST = [...GUEST_BASE, ...FOUNDRY];
-const MEMBER = [...GUEST, "channels.create", "channels.join", "channels.converse", "channels.manage", "plans.read", "activity.read"];
-// Admins also bring EVE and the fleet into the workspace (FeltKit's activation of an agent's worker).
-const ADMIN = [...MEMBER, "agents.manage", "tenant.members.manage", "feltkit.workers.write"];
+// Deploying (feltkit/deploy.ts; Vercel preferred, every FeltKit deploy target available) is an ordinary capability, the
+// same for a person and for EVE: members deploy previews (and artifact-only builds) to a target the workspace
+// authorized; production needs `deploy.production` (owners and admins) on a target that allows it, and an agent's
+// production call also waits for a person's approval of that exact call.
+const MEMBER = [...GUEST, "channels.create", "channels.join", "channels.converse", "channels.manage", "plans.read", "activity.read", "deploy.read", "deploy.preview"];
+// Admins also bring EVE and the fleet into the workspace (FeltKit's activation of an agent's worker), choose which
+// deploy targets it may use, and deploy to production.
+const ADMIN = [...MEMBER, "agents.manage", "tenant.members.manage", "feltkit.workers.write", "deploy.manage", "deploy.production"];
 const OWNER = [...ADMIN, "workspaces.seed", "tenant.*"];
 
 export const app = feltkit({
@@ -73,15 +78,18 @@ export const app = feltkit({
     // EVE, the controller (agent/, feltkit({ eve })): in a workspace it was activated in, it reads and operates
     // the fleet through the fleet.* capabilities, under the work grant of the person who gave it the objective.
     // It never reports what a machine did: only the fleet holds fleet.report.
-    eve: ["foundry.read", "fleet.read", "fleet.operate", "feltkit.agent.write"],
+    eve: ["foundry.read", "fleet.read", "fleet.operate", "feltkit.agent.write", "deploy.read", "deploy.preview", "deploy.production"],
     // The fleet component (fleet/component.ts): it owns the unkernel machines and reports what they did.
     fleet: ["foundry.read", "fleet.read", "fleet.report"],
+    // The deployer component (deployer/component.ts): runs FeltKit's deployment on the trusted host and reports what the
+    // platform answered. It alone holds the platforms' credentials and `deploy.report`.
+    deployer: ["deploy.read", "deploy.report"],
     // Operating the deployment (Studio, credentials, jobs). Not a workspace role.
     operator: ["intelligence.*", "credential.*", "configuration.*", "apikeys.*", "webhooks.*", "jobs.*", "schedules.*", "feltkit.operations.*"],
   },
   auth: {
     accounts: { roles: ["person"], password: true, magicLink: true, email: { from: "auth@multiplayer.example" } },
-    tenant: { name: "workspace", roles: ["owner", "admin", "member", "guest", "agent", "eve", "fleet"] },
+    tenant: { name: "workspace", roles: ["owner", "admin", "member", "guest", "agent", "eve", "fleet", "deployer"] },
   },
   // Conversation policy: one function for every call (feltkit/_authz.ts).
   authorize,
@@ -131,6 +139,18 @@ export const app = feltkit({
       network: "egress",
       description: "Boots unkernel machines, runs FX and verification commands in them, and reports evidence.",
     },
+    // The deployer: FeltKit's own deployment (`feltkit deploy --target <platform>`, then `feltkit vercel|cloudflare|fly
+    // deploy`), run on this host for a verified artifact. The platforms' tokens and the deployed app's FeltDB settings
+    // are FeltKit credentials only it declares: they never reach the fleet, FX guests, messages, prompts or sources.
+    deployer: {
+      entry: "deployer/component.ts",
+      routes: ["/_deployer/"],
+      required: false,
+      principal: { id: "component:deployer", roles: ["deployer"], displayName: "Deployer" },
+      credentials: ["vercel", "cloudflare", "fly", "appboundry", "deploy-feltdb"],
+      network: "egress",
+      description: "Deploys verified FeltKit application artifacts with FeltKit's deployment (Vercel preferred).",
+    },
   },
   // EVE, the controller: an eve agent FeltKit builds, runs and supervises on this application's Node.
   eve: {
@@ -138,7 +158,7 @@ export const app = feltkit({
       displayName: "EVE",
       roles: ["eve"],
       tenantRole: "eve",
-      capabilities: ["fleet.*"],
+      capabilities: ["fleet.*", "deploy.*"],
     },
   },
 });
@@ -163,7 +183,7 @@ export const participants = app.collection("participants", {
 
 // ── Workspace data ──────────────────────────────────────────────────────────
 
-export const ROLES = ["owner", "admin", "member", "guest", "agent", "eve", "fleet"] as const;
+export const ROLES = ["owner", "admin", "member", "guest", "agent", "eve", "fleet", "deployer"] as const;
 export type WorkspaceRole = (typeof ROLES)[number];
 
 /** Workspace-scoped data: FeltKit stamps the session's workspace into workspaceId and filters every read and write by it. */
@@ -212,6 +232,8 @@ export const messages = app.collection("messages", {
   sharedObjectId: s.optional(s.string()),
   /** A request to EVE made by this message (`@eve …`): its objective, shown in the room where it was asked. */
   objectiveId: s.optional(s.string()),
+  /** A deployment this message announces: the room shows its record, live, under it. */
+  deploymentId: s.optional(s.string()),
   createdAt: s.number(),
   editedAt: s.optional(s.number()),
   deletedAt: s.optional(s.number()),
@@ -362,6 +384,8 @@ export const objectives = app.collection("objectives", {
   channelId: s.optional(s.string()),
   messageId: s.optional(s.string()),
   requestedBy: s.optional(s.string()),
+  /** Asked in the thread of an earlier objective: EVE may build on its files and deployments. */
+  follows: s.optional(s.string()),
   accomplished: s.optional(s.boolean()),
   summary: s.optional(s.string({ maxLength: 4000 })),
   sessionId: s.optional(s.string()),
@@ -444,3 +468,74 @@ export const artifacts = app.collection("artifacts", {
 
 /** Every step of every objective, in order, committed with the change it describes: the Board's record. */
 export const journal = app.auditTrail("journal", { subjects: ["objective"] as const, tenant: true });
+
+// ── Deploying (feltkit/deploy.ts, deployer/component.ts) ─────────────────────
+
+/** FeltKit's deploy targets (`feltkit deploy --target`). Vercel is the preferred one. */
+export const PLATFORMS = ["vercel", "cloudflare", "fly", "appboundry", "container", "hosted", "self-hosted", "appboundry-self-hosted"] as const;
+
+/**
+ * A place this workspace authorized deployments to: one of FeltKit's deploy targets, with what that target needs
+ * (a Vercel project and team, a Fly organization, an AppBoundry portal…). Removing it (revokedAt) stops new
+ * deployments at once. Production is allowed only where an admin said so. Credentials are the environment's
+ * (`feltkit credential set vercel`…), never stored here.
+ */
+export const deployTargets = app.collection("deployTargets", {
+  workspaceId: s.string(),
+  name: s.string({ minLength: 1, maxLength: 80 }),
+  platform: s.enum(PLATFORMS),
+  /** Vercel: the project and team (what `vercel link` records). */
+  projectId: s.optional(s.string({ maxLength: 120 })),
+  orgId: s.optional(s.string({ maxLength: 120 })),
+  /** Fly.io: the organization new apps are created in. Cloudflare: the account. AppBoundry: the portal and host. */
+  flyOrg: s.optional(s.string({ maxLength: 120 })),
+  cloudflareAccountId: s.optional(s.string({ maxLength: 120 })),
+  appboundryUrl: s.optional(s.string({ maxLength: 300 })),
+  appboundryHost: s.optional(s.string({ maxLength: 120 })),
+  allowProduction: s.boolean(),
+  addedBy: actor,
+  createdAt: s.number(),
+  revokedAt: s.optional(s.number()),
+  revokedBy: s.optional(actor),
+}, { ...WS, indexes: [{ fields: ["workspaceId"] }] });
+
+/**
+ * One deployment, from the request to what the platform answered: who asked (a person, or EVE for a person), under
+ * which authority, which verified artifact (with its digest), which FeltKit operation ran, and the provider's
+ * identifiers. Unknown outcomes stay unknown until reconciled; they are never retried blindly. Artifact-only targets
+ * (container, hosted, self-hosted) end `built`: FeltKit verified the artifact, and there is nothing remote to confirm.
+ */
+export const deployments = app.collection("deployments", {
+  workspaceId: s.string(),
+  status: s.enum(["requested", "validating", "submitted", "ready", "built", "failed", "canceled", "unknown"]),
+  environment: s.enum(["preview", "production"]),
+  targetId: s.ref(deployTargets),
+  target: s.object({ name: s.string(), platform: s.string(), projectId: s.optional(s.string()) }),
+  source: s.object({
+    taskId: s.string(),
+    objectiveId: s.string(),
+    files: s.array(s.object({ path: s.string(), sha256: s.string(), bytes: s.integer() }), { maxItems: 200 }),
+    digest: s.string(),
+  }),
+  initiatedBy: s.object({ type: s.enum(["human", "eve"]), id: s.string(), name: s.optional(s.string()), onBehalfOf: s.optional(s.object({ id: s.string(), type: s.optional(s.string()) })) }),
+  authorization: s.object({
+    capability: s.string(),
+    permission: s.string(),
+    grantRef: s.optional(s.string()),
+    approvalRef: s.optional(s.string()),
+    delegationId: s.optional(s.string()),
+  }),
+  operation: s.object({ feltkit: s.string(), steps: s.array(s.string()) }),
+  channelId: s.optional(s.string()),
+  messageId: s.optional(s.string()),
+  providerDeploymentId: s.optional(s.string()),
+  url: s.optional(s.string({ maxLength: 500 })),
+  inspectorUrl: s.optional(s.string({ maxLength: 500 })),
+  log: s.optional(s.string({ maxLength: 8000 })),
+  failure: s.optional(s.object({ code: s.string(), message: s.string({ maxLength: 2000 }) })),
+  requestedAt: s.number(),
+  submittedAt: s.optional(s.number()),
+  completedAt: s.optional(s.number()),
+  publishedAt: s.optional(s.number()),
+  reconciledAt: s.optional(s.number()),
+}, { ...WS, indexes: [{ fields: ["status"] }, { fields: ["requestedAt"] }, { fields: ["targetId"] }] });
