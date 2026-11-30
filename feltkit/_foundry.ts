@@ -2,7 +2,9 @@
  * EVE Foundry's shared rules (foundry.ts, fleet.ts, reports.ts). Not functions themselves.
  */
 import { fail } from "@feltdb/feltkit";
-import { LIMITS, journal, machines, objectives } from "./app.js";
+import { LIMITS, channels, journal, machines, messages, objectives, participants } from "./app.js";
+import { readableChannels } from "./_authz.js";
+import { EVE_PRINCIPAL, insertMessage, joinChannel } from "./_ops.js";
 
 export type Actor = { id: string; type: string; name?: string };
 
@@ -76,4 +78,66 @@ export const now = () => Date.now();
 /** The session's workspace: every Foundry record is stamped with it (the collections are tenant-scoped). */
 export function ws(ctx: any): string {
   return ctx.auth.tenant?.id ?? fail("FAILED_PRECONDITION", "Open a workspace first.");
+}
+
+// ── EVE in rooms ──────────────────────────────────────────────────────────────────────────────────────────────────
+
+/** EVE's handle in conversations: `@eve <objective>` in any room asks it. */
+export const EVE_HANDLE = "eve";
+
+/**
+ * EVE's profile (@eve). One for the application, like the room agent's: in each workspace it stands for the
+ * member FeltKit admitted with the "eve" role (EVE's worker there; see profileOf in _ops.ts). Null until EVE is a
+ * member of the session's workspace.
+ */
+export async function ensureEveParticipant(ctx: any): Promise<string | null> {
+  if (!(await ctx.tenancy.members()).some((m: any) => m.role === "eve")) return null;
+  const [existing] = await ctx.db.find(participants, { principalId: EVE_PRINCIPAL });
+  if (existing) return existing.id;
+  // An @eve profile recorded before it became application-wide (bound to one workspace's worker): rebind it.
+  const [byHandle] = await ctx.db.find(participants, { handle: EVE_HANDLE });
+  if (byHandle) { await ctx.db.patch(participants, byHandle.id, { principalId: EVE_PRINCIPAL }); return byHandle.id; }
+  return ctx.db.insert(participants, {
+    principalId: EVE_PRINCIPAL, kind: "agent", agentType: "workspace", handle: EVE_HANDLE, displayName: "EVE",
+    title: "Runs work in Linux machines and accepts it only from evidence", createdAt: Date.now(),
+  });
+}
+
+/**
+ * A person asked EVE in a room (messages:send saw `@eve`): record the objective with the message, in the same
+ * transaction. The asker's session then hands it to EVE (foundry:claim, then EVE's session under their grant).
+ */
+export async function requestFromMessage(ctx: any, channel: { id: string; workspaceId: string }, message: { id: string; text: string }, asker: { id: string; principalId: string; displayName: string }, eveId: string) {
+  const text = message.text.replace(new RegExp(`(^|\\s)@(${EVE_HANDLE}|assistant)\\b[,:]?`, "gi"), " ").replace(/\s+/g, " ").trim();
+  if (text.length < 8) return null;
+  const id = await ctx.db.insert(objectives, {
+    workspaceId: channel.workspaceId, text: text.slice(0, 4000), status: "requested", channelId: channel.id, messageId: message.id, requestedBy: asker.id,
+    createdBy: { id: asker.principalId, type: "person", name: asker.displayName }, createdAt: now(),
+  });
+  await ctx.db.patch(messages, message.id, { objectiveId: id });
+  await joinChannel(ctx, channel.workspaceId, channel.id, eveId);
+  await note(ctx, id, "objective.requested", { text: text.slice(0, 300), channelId: channel.id, messageId: message.id });
+  return id;
+}
+
+/** EVE answers in the thread of the message that asked it. Authored by EVE's participant; written by the app. */
+export async function eveSays(ctx: any, objective: { channelId?: string; messageId?: string; requestedBy?: string }, text: string) {
+  if (!objective.channelId || !objective.messageId) return;
+  const [eve] = await ctx.db.find(participants, { handle: EVE_HANDLE });
+  const channel = await ctx.db.get(channels, objective.channelId);
+  const root = await ctx.db.get(messages, objective.messageId);
+  if (!eve || !channel || !root) return;
+  await insertMessage(ctx, channel, eve.id, { text, root: root.rootId ? await ctx.db.get(messages, root.rootId) : root, mentions: objective.requestedBy ? [objective.requestedBy] : [] });
+}
+
+/**
+ * Who may see an objective: whoever can read the room it was asked in. EVE and the fleet (no participant) act
+ * under a person's grant or as the application's component, inside this workspace only.
+ */
+export async function visibleTo(ctx: any): Promise<(o: { channelId?: string }) => boolean> {
+  const p = ctx.auth.principal;
+  const [me] = p ? await ctx.db.find(participants, { principalId: p.id }) : [];
+  if (!me || me.kind === "agent") return () => true;
+  const readable = new Set((await readableChannels(ctx, me.id, ctx.auth.tenant?.role ?? "guest")).map((c: any) => c.id));
+  return (o) => !o.channelId || readable.has(o.channelId);
 }

@@ -67,8 +67,7 @@ function Onboarding({ onSeeding, toasts }: { onSeeding: (on: boolean) => void; t
     onSeeding(true);
     try {
       await client.createTenant("Northwind Labs");
-      // The room agent (app.agent "assistant", an identity FeltKit knows) joins as a FeltKit member with the role "agent".
-      await client.addMember("assistant", "agent").catch((e) => toasts.error(`@assistant could not be added: ${e.message}`));
+      // EVE, the room agent, joins when the owner's session opens the workspace (src/Foundry.tsx useEnsureEve).
       await client.mutation(api.me.ensure, {});
       await client.mutation(api.demo.seed, {});
     } catch (e) {
@@ -86,7 +85,7 @@ function Onboarding({ onSeeding, toasts }: { onSeeding: (on: boolean) => void; t
         <section className="demo-box">
           <div>
             <h2>Explore a sample workspace</h2>
-            <p className="muted">Northwind Labs: four colleagues mid-way through planning a launch, a private channel, a DM waiting for you, and the @assistant room agent.</p>
+            <p className="muted">Northwind Labs: four colleagues mid-way through planning a launch, a private channel, a DM waiting for you, and EVE, the room agent: ask <strong>@eve</strong> for work in any room.</p>
           </div>
           <button className="secondary" onClick={() => void sample()}>Open sample workspace</button>
         </section>

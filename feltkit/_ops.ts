@@ -30,7 +30,7 @@ export async function enterWorkspace(ctx: W, workspaceId: string, participant: {
 export async function directory(ctx: R & Members): Promise<any[]> {
   const out = new Map<string, any>();
   for (const m of await ctx.tenancy.members()) {
-    const [p] = await ctx.db.find(participants, { principalId: m.principalId });
+    const [p] = await ctx.db.find(participants, { principalId: profileOf(m) });
     if (p) out.set(p.id, p);
   }
   for (const cm of await ctx.db.find(channelMembers, {})) {
@@ -44,7 +44,16 @@ export async function directory(ctx: R & Members): Promise<any[]> {
 /** Whether a participant is in the session's workspace (see directory). */
 export async function inWorkspace(ctx: R & Members, participant: { id: string; principalId: string; persona?: boolean }): Promise<boolean> {
   if (participant.persona) return (await ctx.db.find(channelMembers, { participantId: participant.id })).length > 0;
-  return (await ctx.tenancy.members()).some((m) => m.principalId === participant.principalId);
+  return (await ctx.tenancy.members()).some((m) => profileOf(m) === participant.principalId);
+}
+
+/**
+ * The profile a workspace member is known by. EVE's worker is a different principal in each workspace
+ * (worker:eve-eve-<workspace>); its member holds the "eve" role, and every workspace knows it as one @eve.
+ */
+export const EVE_PRINCIPAL = "eve";
+export function profileOf(m: { principalId: string; role: string }): string {
+  return m.role === "eve" ? EVE_PRINCIPAL : m.principalId;
 }
 
 /** A new workspace's default channels (#general, #random), created by the first person to work in it. */

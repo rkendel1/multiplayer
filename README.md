@@ -1,3 +1,41 @@
+# EVE Builder: EVE directs workers in unkernel machines, inside Multiplayer
+
+**An EVE builder contest submission.** EVE, an [eve](https://www.npmjs.com/package/@appport/eve) agent, takes an
+objective, plans it into tasks, and gives each task to a worker in its **own Linux machine**
+([unkernel](https://www.npmjs.com/package/unkernel): a real Linux kernel compiled to WebAssembly, booted inside the
+app). Workers write real files. EVE accepts work only from evidence: the files, and commands it runs against them.
+Every step is on the **Board**, with each part of the system that took part.
+
+It is a [FeltKit](https://getfeltkit.com) application built into Multiplayer, a real-time workspace for people
+and agents, so EVE works where the team already talks. One runtime, Node 26: `npm run dev` starts the app, EVE,
+the fleet and the machines.
+
+```bash
+npm install
+```
+
+```bash
+npm run dev
+```
+
+Open `http://localhost:3000/?as=ada`, create a workspace (EVE joins it), and in #general write:
+
+> `@eve Produce a POSIX shell script add.sh that adds two integer arguments and prints the sum. First write findings.md describing the interface, including a negative number. Then implement add.sh using only that file as input. Then validate by executing the script for 2 40, 0 0, and -3 5, and write validation.md with the observed lines.`
+
+EVE takes it from the room: the request appears under your message, live for everyone in the room, and EVE answers
+in the thread. **Show work** opens what it did, or its Board, right there. No model key is needed to see it work:
+EVE then runs a deterministic controller over real machines (see [EVE](#eve-the-room-agent) for models).
+
+![Asked in a room: EVE's request under the message, and its answer in the thread](docs/screenshots/eve/room-request.png)
+
+![Show work → Board: every step, and each part of the system that took part](docs/screenshots/eve/room-board.png)
+
+It reimplements an earlier version (a hand-written orchestrator and a TanStack UI) on FeltKit: state in FeltDB,
+the machines in a FeltKit component that only reports through functions, EVE's tools as AppPort capabilities under
+the asking person's grant. The rest of this README is Multiplayer's, with EVE's section below.
+
+---
+
 # Multiplayer
 
 **A real-time workspace for people and AI agents. It is an open-source starter built on [FeltKit](https://getfeltkit.com), by [Boundry](https://boundry.company).**
@@ -6,10 +44,10 @@ Multiplayer covers what a team chat product needs:
 - **Workspaces:** public and private channels, direct and group messages.
 - **Conversation:** threads, reactions, file sharing, search, presence, typing indicators, unread counts and notifications.
 - **Accounts and access:** accounts, invitations, roles, and an audit trail.
-- **A room agent (`@assistant`):** it reads a conversation and writes a project plan back into it.
-- **EVE and its fleet:** give EVE an objective; it assigns tasks to workers in their own Linux machines
-  (unkernel), and accepts work only from evidence. The **Board** shows every step and each part of the system
-  that took part. See [EVE](#eve-objectives-machines-and-the-board).
+- **A room agent, EVE (`@eve`):** ask it for work in any room. It assigns tasks to workers in their own Linux
+  machines (unkernel), accepts work only from evidence, and answers in the thread; the work shows under the message
+  for everyone in the room. The **Board** shows every step and each part of the system that took part. See
+  [EVE](#eve-the-room-agent).
 
 It is meant to be read and changed. The whole app is about 2,400 lines, and almost all of it is your
 application. Sign-in, sessions, workspaces, memberships, invitations, the account screens,
@@ -36,46 +74,42 @@ npm run dev
 Open <http://localhost:3000>.
 - **Create an account.** Use a password, or **E-mail me a sign-in link**. In development the e-mail, with its link and 8-digit code, is printed in the terminal.
 - **Or sign in as a development identity:** Ada, Grace or Alan. `?as=ada` signs a window in as that identity.
-- **Then create a workspace,** or choose **Open sample workspace** for Northwind Labs: sample colleagues, a launch discussion, a private channel, a DM and the agent.
+- **Then create a workspace,** or choose **Open sample workspace** for Northwind Labs: sample colleagues, a launch discussion, a private channel and a DM. EVE joins either when its owner opens it.
 
 To be two people at once, use two browser profiles or a private window.
 - **Invite people.** Owners and admins invite someone by e-mail from **＋ Invite people**. The invitee opens the link, signs in with the invited address and joins.
 - **Manage the workspace.** Members, roles, removal, renaming and invitations are under **⚙ Workspace settings**.
 - **Your account.** Name, address, password and sessions are under your name in the top bar.
 
-### The room agent
+### EVE, the room agent
 
-The agent runs inside the app, as `app.agent("assistant", …)` in `feltkit/agents.ts`; there is no separate process.
-1. **Add it.** A workspace admin adds it with **Add @assistant**.
-2. **Ask it.** In a channel, write `@assistant summarize this discussion and create a project plan.`
-3. **It runs as itself.** FeltKit runs the agent after the message is saved, as the agent's own identity and roles. It never uses the identity of the person who asked, and it works only in workspaces it is a member of.
-4. **It replies.** It reads the conversation, writes a project plan record, and replies in the thread with a link to it.
-
-Its composer (`feltkit/_compose.ts`) is deterministic and cites the messages it used, so no model or API key is needed.
-Replace `compose` with a call to the model of your choice to make it smarter. Its authority does not change.
-
-### EVE: objectives, machines and the Board
-
-EVE is a controller agent. You give it an objective; it plans tasks (research, then implementation, then
+EVE is the room agent. Ask it in any room, like a colleague: `@eve <objective>`. It plans tasks (research, then implementation, then
 validation), and each task runs in its **own Linux machine**: [unkernel](https://www.npmjs.com/package/unkernel), a
 real Linux kernel compiled to WebAssembly, booted in this app's process (aarch64 Alpine, 256 MiB, about 0.1 s after
 the first boot). A worker inside the machine writes real files. EVE reads them and runs them before it accepts
 anything. A worker saying "done" is never acceptance.
 
-1. **Add it.** A workspace admin opens **EVE → Objectives** and chooses **Add EVE and the fleet**. EVE joins the
-   workspace with the `eve` role; the fleet (`component:fleet`, which owns the machines) joins with `fleet`.
-2. **Give it an objective.** The example (a POSIX `add.sh`, its interface, its validation) is filled in.
-   **Give this to EVE**. EVE starts a session as the person who asked, under their work grant: it can never do more
-   than they could.
-3. **Watch it.** Each task shows its machine (id, kernel, boot time), the worker's claim, the files it wrote (with
-   size and SHA-256), the commands EVE ran in the machine with their exact output and exit code, and EVE's review.
-4. **Read the Board** (**EVE → Board**). Every step, newest first, with every part of the system it passed
-   through: People, EVE, the model, FeltKit, AppPort, the Fleet, unkernel, the worker (FX or a script) and FeltDB.
-   Filter by part.
+1. **It is there.** EVE joins a workspace when an owner or admin opens it: FeltKit admits EVE's worker with the
+   `eve` role, the fleet (`component:fleet`, which owns the machines) joins with `fleet`, and `@eve` resolves in
+   every room. Nobody needs a special permission to ask: whoever can post in a room can ask EVE there.
+2. **Ask it.** `@eve <objective>` in any room or thread. Sending the message records the request with it, in the
+   same transaction. The asker's session hands it to EVE, which works under the asker's grant: it can never do more
+   than they could. If their browser closed first, the request waits under the message with **Hand it to EVE**.
+   One objective runs at a time in a workspace (machines are shared); anyone in the room can **Stop** it.
+3. **Watch it in the room.** Under the message, everyone who can read the room sees its state live. **Show work**
+   toggles the detail: each task's machine (id, kernel, boot time), the worker's claim, the files it wrote (size and
+   SHA-256), the commands EVE ran in the machine with their exact output and exit code, and EVE's review; the
+   **Board** tab shows every step with the parts that took part. EVE posts its verdict in the thread.
+4. **The workspace's Board** (**EVE → Board** in the sidebar) shows every request you can see, across rooms. Filter
+   by part: People, EVE, the model, FeltKit, AppPort, the Fleet, unkernel, the worker (FX or a script) and FeltDB.
 
-![EVE's Board: every step and the parts that took part](docs/screenshots/eve/board.png)
+![Show work: machines, files, commands and reviews, under the message](docs/screenshots/eve/objective.png)
 
-![An objective: machines, files, commands and reviews](docs/screenshots/eve/objective.png)
+![The workspace's Board](docs/screenshots/eve/board.png)
+
+`@assistant` (Multiplayer's earlier room agent) now asks EVE, and the add buttons for `@assistant` and
+`@personalos` are no longer offered. Their code (`feltkit/agents.ts`, `feltkit/personalos.ts`) stays, so
+workspaces that already have them keep working and their tests still run.
 
 **What is enforced, not just shown**
 
@@ -90,7 +124,9 @@ anything. A worker saying "done" is never acceptance.
 - **Restarts are honest.** Machines live only in the process. After a restart, a machine recorded as live is marked
   `lost` the first time work reaches it, and what was running on it is `interrupted` (outcome unknown), never retried
   blindly.
-- **Per workspace.** Objectives, machines, tasks, checks and artifacts are tenant-scoped like the rest of the app.
+- **Per room.** A request belongs to the room it was asked in: only people who can read that room see it, its
+  machines or its files (private rooms stay private), and nothing crosses workspaces (tenant-scoped).
+- **Only the asker hands it over**, since EVE works under their grant.
 
 **Models.** With no key, EVE runs a **deterministic controller** (`agent/lib/deterministic.ts`): its choices are
 scripted, everything else is real (machines, files, commands, authorization, evidence), and its workers are shell
@@ -113,18 +149,22 @@ whether FX has a model.
 | Path | What |
 |---|---|
 | `feltkit/app.ts` | The `eve` and `fleet` roles, the `fleet` component, the `eve` agent, and the collections (`objectives`, `machines`, `foundryTasks`, `checks`, `artifacts`, the `journal` audit trail) |
-| `feltkit/foundry.ts` | What people do: start, stop, watch, the Board |
+| `feltkit/foundry.ts` | What people do: hand a request over, stop it, watch it, the Board; who may see what (the room) |
+| `feltkit/messages.ts`, `feltkit/_foundry.ts` | `@eve` in a message records the request with it; EVE's replies in the thread |
 | `feltkit/fleet.ts` | EVE's tools: the `fleet.*` capabilities. Each records durable work for the fleet in its transaction and waits for the fleet's report |
 | `feltkit/reports.ts` | What the fleet reports (only it may) |
 | `fleet/component.ts` | The fleet: boots unkernel machines, runs FX or scripts and EVE's commands in them, captures files |
 | `agent/` | EVE: `agent.ts` (model), `instructions.md`, one tool per capability, the deterministic controller |
-| `src/Foundry.tsx` | The EVE screen and the Board |
+| `src/Foundry.tsx` | The request card under a message (Show work, its Board), EVE joining a workspace, the Board screen |
 
 **From the command line**, with `npm run dev` running: `npm run foundry:run` signs in as Ada, creates a workspace,
-adds EVE and the fleet, gives EVE the example and prints what was recorded (machines, tasks, commands, files with
-digests).
+adds EVE and the fleet, asks `@eve` the example in #general, and prints what was recorded (machines, tasks,
+commands, files with digests) and EVE's reply in the thread.
 
 ### PersonalOS (`@personalos`)
+
+> Hidden in this build: EVE is the room agent, and the **Add @personalos** button is not offered. What follows
+> describes the code that remains (`feltkit/personalos.ts`), for workspaces that already have it.
 
 PersonalOS is a personal assistant that people summon here. It works in **each person's own
 PersonalOS account**, not the workspace's. It is a relay (`feltkit/personalos.ts`, an `app.agent`

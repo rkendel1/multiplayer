@@ -1,5 +1,6 @@
 import { fail, s } from "@feltdb/feltkit";
 import { agentRequests, app, attachments, channelMembers, messages, participants, reactions, sharedObjects } from "./app.js";
+import { EVE_HANDLE, requestFromMessage } from "./_foundry.js";
 import { readableChannels, loadChannel, loadWorkspace } from "./_authz.js";
 import { insertMessage, inWorkspace, joinChannel, PERSONALOS, ROOM_AGENT } from "./_ops.js";
 import { mentionedHandles, record } from "./_util.js";
@@ -35,7 +36,7 @@ async function present(ctx: any, list: any[], participantId: string) {
       id: m.id, channelId: m.channelId, seq: m.seq, rootId: m.rootId ?? null, author: await author(m.authorId),
       text: deleted ? "" : m.text, deleted, createdAt: m.createdAt, editedAt: m.editedAt ?? null,
       replyCount: m.replyCount, lastReplyAt: m.lastReplyAt ?? null, mentions: m.mentions,
-      attachments: deleted ? [] : m.attachments, reactions: [...grouped.values()], shared,
+      attachments: deleted ? [] : m.attachments, reactions: [...grouped.values()], shared, objectiveId: m.objectiveId ?? null,
     });
   }
   return out;
@@ -110,6 +111,13 @@ export const send = app.mutation({
       attachments: files.map((f) => ({ id: f.id, name: f.name, size: f.size, contentType: f.contentType })),
     });
     for (const f of files) await ctx.db.patch(attachments, f.id, { messageId: id });
+    // EVE is the room agent: `@eve <objective>` (or the older `@assistant`) asks it, recorded with this message.
+    // The asker's session hands it to EVE; EVE answers in this message's thread (feltkit/foundry.ts).
+    const eve = mentioned.find((p) => p.handle === EVE_HANDLE && p.kind === "agent")
+      ?? (mentionedHandles(body).includes("assistant") && !mentioned.some((p) => p.handle === "assistant") ? (await ctx.db.find(participants, { handle: EVE_HANDLE }))[0] : undefined);
+    if (eve && participant.kind === "human" && !participant.persona && (await inWorkspace(ctx, eve))) {
+      await requestFromMessage(ctx, channel, { id, text: body }, participant, eve.id);
+    }
     // For endpoints an operator registers in Studio (Services → Webhooks). Text leaves the app only
     // for public channels; private channels, DMs and groups send ids alone.
     ctx.afterCommit.webhooks.emit("message.posted", {

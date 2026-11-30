@@ -32,11 +32,13 @@ import { authorize } from "./_authz.js";
  *   admin   also adds the room agent and manages members (FeltKit's tenant.members.manage).
  *   owner   also seeds the sample workspace and renames the workspace (tenant.*).
  */
-const GUEST = ["workspaces.read", "channels.read", "channels.leave", "channels.markRead", "messages.read", "messages.write", "files.read", "files.write", "presence.write"];
-// EVE Foundry (feltkit/foundry.ts, fleet.ts): give EVE objectives, watch its machines, read the evidence.
-// EVE works under the grant of the person who asks it, so a person needs the fleet permissions EVE uses.
+const GUEST_BASE = ["workspaces.read", "channels.read", "channels.leave", "channels.markRead", "messages.read", "messages.write", "files.read", "files.write", "presence.write"];
+// EVE (feltkit/foundry.ts, fleet.ts) is asked in any room, like a colleague: `@eve <objective>`. Asking it needs
+// nothing beyond posting in the room. EVE then works under the grant of the person who asked, so everyone who can
+// post holds the fleet permissions EVE uses; who may *see* the work is the room's rule (feltkit/_foundry.ts).
 const FOUNDRY = ["foundry.read", "foundry.run", "fleet.read", "fleet.operate", "feltkit.agent.read", "feltkit.agent.write"];
-const MEMBER = [...GUEST, "channels.create", "channels.join", "channels.converse", "channels.manage", "plans.read", "activity.read", ...FOUNDRY];
+const GUEST = [...GUEST_BASE, ...FOUNDRY];
+const MEMBER = [...GUEST, "channels.create", "channels.join", "channels.converse", "channels.manage", "plans.read", "activity.read"];
 // Admins also bring EVE and the fleet into the workspace (FeltKit's activation of an agent's worker).
 const ADMIN = [...MEMBER, "agents.manage", "tenant.members.manage", "feltkit.workers.write"];
 const OWNER = [...ADMIN, "workspaces.seed", "tenant.*"];
@@ -208,6 +210,8 @@ export const messages = app.collection("messages", {
   mentions: s.array(s.string()),
   attachments: s.array(AttachmentRef),
   sharedObjectId: s.optional(s.string()),
+  /** A request to EVE made by this message (`@eve …`): its objective, shown in the room where it was asked. */
+  objectiveId: s.optional(s.string()),
   createdAt: s.number(),
   editedAt: s.optional(s.number()),
   deletedAt: s.optional(s.number()),
@@ -352,7 +356,12 @@ export const LIMITS = { machines: 3, memoryMiB: 256, objectives: 1 } as const;
 export const objectives = app.collection("objectives", {
   workspaceId: s.string(),
   text: s.string({ minLength: 8, maxLength: 4000 }),
-  status: s.enum(["running", "accomplished", "incomplete", "failed", "stopped"]),
+  /** requested: asked in a room, waiting for the asker's session to hand it to EVE. */
+  status: s.enum(["requested", "running", "accomplished", "incomplete", "failed", "stopped"]),
+  /** The room and message it was asked in (its visibility follows the room), and who asked (a participant). */
+  channelId: s.optional(s.string()),
+  messageId: s.optional(s.string()),
+  requestedBy: s.optional(s.string()),
   accomplished: s.optional(s.boolean()),
   summary: s.optional(s.string({ maxLength: 4000 })),
   sessionId: s.optional(s.string()),

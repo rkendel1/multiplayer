@@ -1,14 +1,15 @@
 /**
- * EVE Foundry in the workspace: give EVE an objective and watch it work (EveScreen), and the Board: every recorded
- * step, with the part of the system that did it (BoardScreen).
+ * EVE in the workspace. EVE is the room agent: `@eve <objective>` in any room asks it, and the request's card under
+ * that message (EveRequest) shows its work live to everyone in the room, with a toggle for the detail and its Board.
+ * The Board screen shows every request the caller can see, with each part of the system that took part.
  *
  * Nothing here is composed after the fact. Machines, tasks, checks and artifacts are live queries on FeltDB records
  * the fleet reported. The Board's timeline is the objective journal (an audit trail committed with each change,
  * with its actor and time), and EVE's own session facts (model steps, the calls it made, what it said) read from
  * eve's record of the session, placed in the order eve recorded them.
  */
-import { useEffect, useMemo, useState, type ReactNode } from "react";
-import type { EveAgentStatus, EveFact } from "@feltdb/feltkit/client";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import type { EveFact } from "@feltdb/feltkit/client";
 import { useFeltKit, useMutation, useQueryState } from "@feltdb/feltkit/react";
 import { api } from "../feltkit/_generated/api";
 import type { useToasts } from "./ui";
@@ -16,128 +17,105 @@ import type { useToasts } from "./ui";
 type Toasts = ReturnType<typeof useToasts>;
 const AGENT = "eve";
 
-export const SAMPLE =
-  "Produce a POSIX shell script add.sh that adds two integer arguments and prints the sum. First write findings.md describing the interface, including a negative number. Then implement add.sh using only that file as input. Then validate by executing the script for 2 40, 0 0, and -3 5, and write validation.md with the observed lines.";
+// ── EVE in the workspace ──────────────────────────────────────────────────────────────────────────────────────────
 
-// ── EVE's state in this workspace ─────────────────────────────────────────────────────────────────────────────────
-
-function useEveStatus() {
+/**
+ * EVE is the room agent, so an admin's session brings it into the workspace without being asked: FeltKit activates
+ * EVE's worker here, the fleet (component:fleet) joins to run its machines, and foundry:enable gives EVE its @eve
+ * profile. Idempotent; once per workspace and tab. Anyone else's session leaves it to an admin.
+ */
+const enabling = new Set<string>();
+export function useEnsureEve(workspaceId: string, isAdmin: boolean, hasEve: boolean, toasts: Toasts) {
   const client = useFeltKit();
-  const [status, setStatus] = useState<EveAgentStatus | null>(null);
-  const [error, setError] = useState<unknown>(null);
-  const [n, setN] = useState(0);
+  const enable = useMutation(api.foundry.enable);
   useEffect(() => {
-    let live = true;
-    const load = () => client.eve(AGENT).status().then((s) => live && (setStatus(s), setError(null)), (e) => live && setError(e));
-    void load();
-    const t = setInterval(load, 5000);
-    return () => { live = false; clearInterval(t); };
-  }, [client, n]);
-  return { status, error, refresh: () => setN((x) => x + 1) };
+    if (!isAdmin || hasEve || enabling.has(workspaceId)) return;
+    enabling.add(workspaceId);
+    void (async () => {
+      const status = await client.eve(AGENT).status();
+      if (!status.activated) await client.eve(AGENT).activate();
+      await client.addMember("component:fleet", "fleet").catch((e: any) => { if (e?.code !== "CONFLICT" && !/already/i.test(String(e?.message))) throw e; });
+      await enable({});
+    })().catch((e) => { enabling.delete(workspaceId); toasts.error(`EVE could not join this workspace: ${e?.message ?? e}`); });
+  }, [workspaceId, isAdmin, hasEve]);
 }
 
-/** Bring EVE (its worker) and the fleet (component:fleet) into the workspace. Both act only where they are members. */
-function EnableEve({ toasts, onDone }: { toasts: Toasts; onDone: () => void }) {
+/** Hand a request to EVE as the person who asked: claim it, start EVE's session under their grant, link it. */
+const handingOver = new Set<string>();
+function useHandOver(id: string, toasts: Toasts) {
   const client = useFeltKit();
-  const [busy, setBusy] = useState(false);
-  const enable = async () => {
-    setBusy(true);
-    try {
-      await client.eve(AGENT).activate();
-      await client.addMember("component:fleet", "fleet").catch((e: any) => { if (!/already/i.test(String(e?.message))) throw e; });
-      toasts.info("EVE and the fleet joined this workspace.");
-      onDone();
-    } catch (e) {
-      toasts.error(e);
-    } finally {
-      setBusy(false);
-    }
-  };
-  return <button onClick={() => void enable()} disabled={busy}>{busy ? "Adding…" : "◆ Add EVE and the fleet"}</button>;
-}
-
-// ── The EVE screen ────────────────────────────────────────────────────────────────────────────────────────────────
-
-export function EveScreen(props: { isAdmin: boolean; toasts: Toasts; onBack: () => void; onBoard: () => void }) {
-  const { toasts } = props;
-  const client = useFeltKit();
-  const eve = useEveStatus();
-  const list = useQueryState(api.foundry.list, {});
-  const fleet = useQueryState(api.foundry.fleet, {});
-  const start = useMutation(api.foundry.start);
+  const claim = useMutation(api.foundry.claim);
   const attach = useMutation(api.foundry.attachSession);
   const abandon = useMutation(api.foundry.abandon);
-  const [text, setText] = useState(SAMPLE);
   const [busy, setBusy] = useState(false);
-  const [openId, setOpenId] = useState<string | null>(null);
-  const objectives = list.data ?? [];
-  const selected = openId ?? objectives[0]?.id ?? null;
-  const running = (fleet.data?.running ?? []).length > 0;
-
-  const give = async () => {
+  const run = async () => {
+    if (handingOver.has(id)) return;
+    handingOver.add(id);
     setBusy(true);
-    let id: string | null = null;
     try {
-      ({ id } = await start({ text }));
-      setOpenId(id);
-      const { sessionId } = await client.eve(AGENT).start(`Objective ${id}: ${text.trim()}`);
-      await attach({ id, sessionId });
-    } catch (e: any) {
+      const { text } = await claim({ id });
+      try {
+        const { sessionId } = await client.eve(AGENT).start(`Objective ${id}: ${text}`);
+        await attach({ id, sessionId });
+      } catch (e: any) {
+        await abandon({ id, reason: `EVE's session did not start: ${String(e?.message ?? e).slice(0, 300)}` }).catch(() => undefined);
+        throw e;
+      }
+    } catch (e) {
+      handingOver.delete(id);
       toasts.error(e);
-      if (id) await abandon({ id, reason: `EVE did not take the objective: ${String(e?.message ?? e).slice(0, 400)}` }).catch(() => undefined);
     } finally {
       setBusy(false);
     }
   };
+  return { busy, run };
+}
 
-  const s = eve.status;
+/**
+ * The request under the message that asked EVE: its state, live, for everyone in the room, and a toggle that shows
+ * the work (machines, files, commands, reviews) or its Board right there.
+ */
+export function EveRequest({ id, me, toasts }: { id: string; me: { id: string }; toasts: Toasts }) {
+  const d = useQueryState(api.foundry.detail, { id });
+  const stop = useMutation(api.foundry.stop);
+  const hand = useHandOver(id, toasts);
+  const key = `eve:open:${id}`;
+  const [open, setOpen] = useState(() => { try { return sessionStorage.getItem(key) === "1"; } catch { return false; } });
+  const [tab, setTab] = useState<"work" | "board">("work");
+  const data: any = d.data;
+  const o = data?.objective;
+  const mine = o?.requestedBy === me.id;
+  // The asker's own session hands the request over as soon as it sees it (the message's sender, normally at once).
+  const auto = useRef(false);
+  useEffect(() => {
+    if (o?.status === "requested" && mine && !auto.current) { auto.current = true; void hand.run(); }
+  }, [o?.status, mine]);
+  const elapsed = useElapsed(o?.createdAt ?? Date.now(), o?.finishedAt);
+  if (!data) return d.error ? null : <div className="ef-request muted small">◆ EVE…</div>;
+  const toggle = () => { const next = !open; setOpen(next); try { sessionStorage.setItem(key, next ? "1" : "0"); } catch { /* private window */ } };
   return (
-    <div className="settings-view foundry">
-      <header className="conv-head">
-        <button className="icon-btn back" onClick={props.onBack} aria-label="Back to conversations">‹</button>
-        <h1>◆ EVE</h1>
-        <span className={`ef-pill ${s?.state === "ready" ? "ok" : "warn"}`}>{s ? (s.state === "ready" ? "EVE ready" : `EVE ${s.state}`) : "…"}</span>
-        <span className="muted small">{fleet.data ? `${fleet.data.live}/${fleet.data.limits.machines} machines` : ""}</span>
-        <button className="ghost small" onClick={props.onBoard}>▦ Board</button>
-      </header>
-      <div className="foundry-body">
-        <section className="ef-intro">
-          <p><strong>EVE directs FX workers inside unkernel Linux machines</strong> and accepts work only from evidence. Each task runs in its own machine (a Linux kernel compiled to WebAssembly, in this app's process). Workers write real files; EVE reads them and runs them before it accepts anything. A worker saying “done” is never acceptance.</p>
-        </section>
-
-        {s && !s.activated ? (
-          <section className="ef-card">
-            <h3>EVE is not in this workspace yet</h3>
-            <p className="muted small">An admin adds EVE (it joins with the eve role and works only under the grant of the person who asks it) and the fleet (component:fleet, which owns the machines and reports what they did).</p>
-            {props.isAdmin ? <EnableEve toasts={toasts} onDone={eve.refresh} /> : <p className="muted small">Ask a workspace admin to add it.</p>}
-          </section>
-        ) : (
-          <section className="ef-card">
-            <label className="field" htmlFor="objective">Objective</label>
-            <textarea id="objective" className="ef-objective" rows={5} value={text} onChange={(e) => setText(e.target.value)} disabled={busy || running} />
-            <div className="ef-actions">
-              <button onClick={() => void give()} disabled={busy || running || text.trim().length < 8 || !s}>{busy ? "Handing it over…" : "Give this to EVE"}</button>
-              {running ? <span className="muted small">An objective is running. One at a time: machines are shared.</span> : null}
-              <button className="link small" onClick={() => setText(SAMPLE)}>Use the example</button>
-            </div>
-          </section>
-        )}
-
-        {objectives.length ? (
-          <div className="ef-split">
-            <nav className="ef-list" aria-label="Objectives">
-              {objectives.map((o: any) => (
-                <button key={o.id} className={`ef-list-item ${o.id === selected ? "on" : ""}`} onClick={() => setOpenId(o.id)}>
-                  <Status status={o.status} />
-                  <span className="truncate">{o.text}</span>
-                </button>
-              ))}
-            </nav>
-            {selected ? <Objective key={selected} id={selected} toasts={toasts} /> : null}
-          </div>
-        ) : list.data ? <p className="muted pad">No objectives yet.</p> : null}
+    <section className={`ef-request ${STATUS[o.status]?.tone ?? ""}`} aria-label="EVE's work on this request">
+      <div className="ef-request-head">
+        <span className="ef-request-mark" aria-hidden>◆</span>
+        <strong>EVE</strong>
+        <Status status={o.status} />
+        <span className="muted small">{o.status === "requested" ? (mine ? "handing it to EVE…" : `waiting for ${data.requester?.displayName ?? "the asker"} to hand it over`) : `${elapsed} s · ${data.machines.length} machine${data.machines.length === 1 ? "" : "s"} · ${data.tasks.length} task${data.tasks.length === 1 ? "" : "s"} · ${data.checks.length} check${data.checks.length === 1 ? "" : "s"} · ${data.artifacts.length} file${data.artifacts.length === 1 ? "" : "s"}`}</span>
+        <span className="grow" />
+        {o.status === "requested" && mine ? <button className="small" disabled={hand.busy} onClick={() => { handingOver.delete(id); void hand.run(); }}>{hand.busy ? "Handing over…" : "Hand it to EVE"}</button> : null}
+        {o.status === "running" || o.status === "requested" ? <button className="ghost small" onClick={() => void stop({ id }).catch(toasts.error)}>■ Stop</button> : null}
+        <button className="ghost small" aria-expanded={open} onClick={toggle}>{open ? "Hide work ▴" : "Show work ▾"}</button>
       </div>
-    </div>
+      {o.summary ? <p className="ef-request-summary">{o.summary}</p> : null}
+      {open ? (
+        <div className="ef-request-body">
+          <div className="ef-tabs" role="tablist">
+            <button role="tab" aria-selected={tab === "work"} className={tab === "work" ? "on" : ""} onClick={() => setTab("work")}>Work</button>
+            <button role="tab" aria-selected={tab === "board"} className={tab === "board" ? "on" : ""} onClick={() => setTab("board")}>Board</button>
+          </div>
+          {tab === "work" ? <Pipeline data={data} /> : <ObjectiveBoard id={id} />}
+        </div>
+      ) : null}
+    </section>
   );
 }
 
@@ -175,29 +153,13 @@ function useElapsed(from: number, to?: number | null) {
   return Math.max(0, Math.round(((to ?? now) - from) / 1000));
 }
 
-function Objective({ id, toasts }: { id: string; toasts: Toasts }) {
-  const d = useQueryState(api.foundry.detail, { id });
-  const stop = useMutation(api.foundry.stop);
+function Pipeline({ data }: { data: any }) {
   const [file, setFile] = useState<string | null>(null);
-  const data: any = d.data;
-  const elapsed = useElapsed(data?.objective.createdAt ?? Date.now(), data?.objective.finishedAt);
-  if (d.error) return <div className="error-text pad">{d.error.message}</div>;
-  if (!data) return <div className="muted pad">Loading…</div>;
   const o = data.objective;
   const machineOf = (mid: string) => data.machines.find((m: any) => m.id === mid);
   const art = data.artifacts.find((a: any) => a.id === file);
   return (
     <article className="ef-detail">
-      <div className={`ef-verdict ${STATUS[o.status]?.tone ?? ""}`}>
-        <div className="ef-verdict-head">
-          <Status status={o.status} />
-          <span className="muted small">{elapsed} s · {data.machines.length} machines · {data.tasks.length} tasks · {data.checks.length} checks · {data.artifacts.length} files</span>
-          {o.status === "running" ? <button className="ghost small" onClick={() => void stop({ id }).catch(toasts.error)}>■ Stop</button> : null}
-        </div>
-        <p className="ef-objective-text">{o.text}</p>
-        {o.summary ? <p className="ef-summary"><strong>EVE:</strong> {o.summary}</p> : o.status === "running" ? <p className="muted small">EVE is working. Every step below is what the fleet recorded.</p> : null}
-      </div>
-
       <ol className="ef-pipeline">
         {data.tasks.map((t: any, i: number) => {
           const m = machineOf(t.machineId);
@@ -292,7 +254,8 @@ function journalRow(e: any, objective: string): Row {
   const person = actorName(e.actor);
   const viaEve = (call: string): Hop[] => [{ lane: "EVE", text: `called ${call}` }, { lane: "FeltKit", text: "bridge → app function" }, { lane: "AppPort", text: "checked grant" }];
   switch (e.type) {
-    case "objective.started": return { ...base, kind: "Objective given", tone: "people", hops: [{ lane: "People", who: person, text: "gave EVE an objective" }, { lane: "FeltDB", text: "recorded it" }], detail: d.text };
+    case "objective.requested": return { ...base, kind: "Asked in the room", tone: "people", hops: [{ lane: "People", who: person, text: "asked @eve" }, { lane: "FeltKit", text: "messages:send" }, { lane: "FeltDB", text: "recorded with the message" }], detail: d.text };
+    case "objective.started": return { ...base, kind: "Handed to EVE", tone: "people", hops: [{ lane: "People", who: person, text: "handed it over" }, { lane: "FeltKit", text: "one objective at a time" }, { lane: "FeltDB", text: "running" }] };
     case "eve.session": return { ...base, kind: "Session started", tone: "people", hops: [{ lane: "People", who: person, text: "started EVE's session" }, { lane: "FeltKit", text: "signed identity + work grant" }, { lane: "EVE", text: `session ${String(d.sessionId).slice(-8)}` }] };
     case "machine.provision": return { ...base, kind: "Capability call", tone: "call", hops: [...viaEve("fleet.machines.provision"), { lane: "FeltDB", text: "recorded work for the fleet" }, { lane: "Fleet", text: "claimed it" }], detail: `role: ${d.role}` };
     case "machine.ready": return { ...base, kind: "Machine booted", tone: "machine", hops: [{ lane: "Fleet", text: "booted" }, { lane: "unkernel", text: `${d.uname} in ${d.bootMs} ms`, tone: "ok" }, { lane: "FeltDB", text: "recorded" }], code: String(d.machineId) };
@@ -375,11 +338,11 @@ function merge(journal: Row[], facts: Array<Row & { anchor?: string }>, types: s
   return out;
 }
 
-export function BoardScreen(props: { onBack: () => void; onEve: () => void }) {
+/** Board rows for the recent objectives the caller can see (or one): the journal and EVE's facts, newest first. */
+function useBoardRows(objectiveId?: string) {
   const client = useFeltKit();
-  const board = useQueryState(api.foundry.board, { limit: 6 });
+  const board = useQueryState(api.foundry.board, objectiveId ? { objectiveId, limit: 1 } : { limit: 6 });
   const [facts, setFacts] = useState<Record<string, EveFact[]>>({});
-  const [lane, setLane] = useState<Lane | "All">("All");
   const sessions = (board.data ?? []).filter((o: any) => o.sessionId).map((o: any) => `${o.sessionId}:${o.status}`).join(",");
 
   // EVE's facts for each objective's session: followed while it runs, read once when it is over.
@@ -396,7 +359,7 @@ export function BoardScreen(props: { onBack: () => void; onEve: () => void }) {
   const rows = useMemo(() => {
     const all: Row[] = [];
     for (const o of (board.data ?? []) as any[]) {
-      const label = short(o.text, 90);
+      const label = `${o.channelName ? `#${o.channelName} · ` : ""}${short(o.text, 90)}`;
       const journal = [...o.journal].sort((a: any, b: any) => a.seq - b.seq);
       const jr = journal.map((e: any) => journalRow(e, label));
       const fr = o.sessionId && facts[o.sessionId] ? factRows(facts[o.sessionId], label, o.sessionId) : [];
@@ -405,6 +368,48 @@ export function BoardScreen(props: { onBack: () => void; onEve: () => void }) {
     // Newest first: objectives by start, rows within one in reverse of their recorded order.
     return all.sort((a: any, b: any) => b.oat - a.oat || b.order - a.order);
   }, [board.data, facts]);
+  return { rows, loading: !board.data, error: board.error };
+}
+
+function BoardList({ rows, compact }: { rows: Row[]; compact?: boolean }) {
+  return (
+    <ol className={`ef-board ${compact ? "compact" : ""}`}>
+      {rows.map((r) => (
+        <li key={r.key} className="ef-board-row">
+          <time className="ef-time" title={r.approx ? "Placed by EVE's recorded order (no clock of its own)" : "FeltDB commit time"}>{r.at ? `${r.approx ? "≈ " : ""}${new Date(r.at).toLocaleTimeString()}` : ""}</time>
+          <span className={`ef-kind ${r.tone}`}>{r.kind}</span>
+          <div className="ef-flow">
+            <div className="ef-hops">
+              {r.hops.map((h, i) => (
+                <span key={i} className="ef-hop">
+                  {i ? <span className="ef-arrow" aria-hidden>→</span> : null}
+                  <span className={`ef-lane lane-${h.lane}`}>{h.who ?? h.lane}</span>
+                  <span className={h.tone === "ok" ? "ef-ok" : h.tone === "bad" ? "ef-bad" : ""}>{h.text}</span>
+                </span>
+              ))}
+            </div>
+            {r.code ? <pre className="ef-code">{r.code}</pre> : null}
+            {r.detail ? <div className="ef-row-detail">{r.detail}</div> : null}
+            {compact ? null : <div className="ef-row-objective">{r.objective}</div>}
+          </div>
+        </li>
+      ))}
+    </ol>
+  );
+}
+
+/** One objective's Board, inside its request card in the room. */
+function ObjectiveBoard({ id }: { id: string }) {
+  const { rows, loading, error } = useBoardRows(id);
+  if (error) return <p className="error-text small">{error.message}</p>;
+  if (loading) return <p className="muted small">Loading…</p>;
+  return rows.length ? <BoardList rows={rows} compact /> : <p className="muted small">Nothing recorded yet.</p>;
+}
+
+/** The workspace's Board: every request to EVE the caller can see, across rooms. */
+export function BoardScreen(props: { onBack: () => void }) {
+  const { rows, loading, error } = useBoardRows();
+  const [lane, setLane] = useState<Lane | "All">("All");
 
   const counts = useMemo(() => {
     const c: Record<string, number> = { All: rows.length };
@@ -418,7 +423,6 @@ export function BoardScreen(props: { onBack: () => void; onEve: () => void }) {
       <header className="conv-head">
         <button className="icon-btn back" onClick={props.onBack} aria-label="Back to conversations">‹</button>
         <h1>▦ Board</h1>
-        <button className="ghost small" onClick={props.onEve}>◆ EVE</button>
       </header>
       <div className="foundry-body">
         <p className="muted ef-board-lead">Every recorded step of every objective, newest first, with each part of the system it passed through. EVE proposes; FeltKit and AppPort decide; the fleet's report from the machine is the only evidence of an effect. Times are FeltDB commit times; EVE's model steps and reads carry no clock of their own and are placed in the order EVE recorded them (≈).</p>
@@ -429,30 +433,9 @@ export function BoardScreen(props: { onBack: () => void; onEve: () => void }) {
             </button>
           ))}
         </div>
-        {board.error ? <p className="error-text">{board.error.message}</p> : null}
-        {!board.data ? <p className="muted">Loading…</p> : !rows.length ? <p className="muted">Nothing recorded yet. Give EVE an objective.</p> : (
-          <ol className="ef-board">
-            {shown.map((r) => (
-              <li key={r.key} className="ef-board-row">
-                <time className="ef-time" title={r.approx ? "Placed by EVE's recorded order (no clock of its own)" : "FeltDB commit time"}>{r.at ? `${r.approx ? "≈ " : ""}${new Date(r.at).toLocaleTimeString()}` : ""}</time>
-                <span className={`ef-kind ${r.tone}`}>{r.kind}</span>
-                <div className="ef-flow">
-                  <div className="ef-hops">
-                    {r.hops.map((h, i) => (
-                      <span key={i} className="ef-hop">
-                        {i ? <span className="ef-arrow" aria-hidden>→</span> : null}
-                        <span className={`ef-lane lane-${h.lane}`}>{h.who ?? h.lane}</span>
-                        <span className={h.tone === "ok" ? "ef-ok" : h.tone === "bad" ? "ef-bad" : ""}>{h.text}</span>
-                      </span>
-                    ))}
-                  </div>
-                  {r.code ? <pre className="ef-code">{r.code}</pre> : null}
-                  {r.detail ? <div className="ef-row-detail">{r.detail}</div> : null}
-                  <div className="ef-row-objective">{r.objective}</div>
-                </div>
-              </li>
-            ))}
-          </ol>
+        {error ? <p className="error-text">{error.message}</p> : null}
+        {loading ? <p className="muted">Loading…</p> : !rows.length ? <p className="muted">Nothing recorded yet. Ask <span className="mention">@eve</span> in any room.</p> : (
+          <BoardList rows={shown} />
         )}
       </div>
     </div>

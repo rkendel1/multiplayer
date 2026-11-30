@@ -7,7 +7,7 @@
 import { fail, s } from "@feltdb/feltkit";
 import { LIMITS, app, artifacts, checks, foundryTasks as tasks, machines, objectives } from "./app.js";
 import { createApi } from "@feltdb/feltkit/client";
-import { ws, actorOf, assertCapacity, note, now, releaseAll, requireMachine, requireRunning, waitFor } from "./_foundry.js";
+import { eveSays, ws, actorOf, assertCapacity, note, now, releaseAll, requireMachine, requireRunning, waitFor } from "./_foundry.js";
 
 // Untyped references to this module's internal functions: the typed `api` would refer to these actions' own types.
 const api: any = createApi<any>();
@@ -291,6 +291,9 @@ export const finish = app.mutation({
     await ctx.db.patch(objectives, objectiveId, { status, accomplished, summary, finishedAt: now() });
     await releaseAll(ctx, objectiveId);
     await note(ctx, objectiveId, "objective.finished", { accomplished, summary: summary.slice(0, 600) });
+    const o = await ctx.db.get(objectives, objectiveId);
+    const counts = { tasks: (await ctx.db.find(tasks, { objectiveId })).length, checks: (await ctx.db.find(checks, { objectiveId })).length };
+    if (o) await eveSays(ctx, o, `${accomplished ? "✅ Done, and verified" : "⚠️ Not accomplished"}: ${summary}\n\n${counts.tasks} task(s), ${counts.checks} command(s) I ran myself. The machines, files and outputs are under the request.`);
     return { objectiveId, status };
   },
 });

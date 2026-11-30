@@ -4,7 +4,7 @@ import { api } from "../feltkit/_generated/api";
 import { Logo } from "./App";
 import { ThemeToggle } from "./theme";
 import { ago, Avatar, bytes, clock, day, Modal, useNow, type useToasts } from "./ui";
-import { BoardScreen, EveScreen } from "./Foundry";
+import { BoardScreen, EveRequest, useEnsureEve } from "./Foundry";
 
 type Toasts = ReturnType<typeof useToasts>;
 type Me = { id: string; displayName: string; handle: string };
@@ -24,8 +24,8 @@ export function WorkspaceView(props: { workspaceId: string; me: Me; live: boolea
   const auth = useAuth();
   const tenant = useTenant();
   const canManage = Boolean(tenant.settings?.can?.manageMembers);
-  const [view, setView] = useState<"chat" | "settings" | "account" | "eve" | "board">(() => (location.hash === "#board" ? "board" : location.hash === "#eve" ? "eve" : "chat"));
-  useEffect(() => { if (view === "eve" || view === "board") history.replaceState(null, "", `#${view}`); else if (location.hash) history.replaceState(null, "", location.pathname + location.search); }, [view]);
+  const [view, setView] = useState<"chat" | "settings" | "account" | "board">(() => (location.hash === "#board" ? "board" : "chat"));
+  useEffect(() => { if (view === "board") history.replaceState(null, "", "#board"); else if (location.hash === "#board") history.replaceState(null, "", location.pathname + location.search); }, [view]);
   const ws = useQueryState(api.workspaces.get, { workspaceId });
   const chans = useQueryState(api.channels.list, { workspaceId });
   const [channelId, setChannelId] = useState<string | null>(() => sessionStorage.getItem(`mp:ch:${workspaceId}`));
@@ -83,10 +83,12 @@ export function WorkspaceView(props: { workspaceId: string; me: Me; live: boolea
     document.title = `${totalUnread ? `(${totalUnread}) ` : ""}${ws.data?.name ?? "Multiplayer"} · Multiplayer`;
   }, [totalUnread, ws.data?.name]);
 
-  if (ws.error && ws.error.code !== "NOT_FOUND" && ws.error.code !== "FORBIDDEN") return <div className="center"><div className="card narrow error-text" role="alert">{ws.error.message}</div></div>;
   const isAdmin = ws.data?.myRole === "owner" || ws.data?.myRole === "admin";
-  const hasAgent = members.some((m) => m.handle === "assistant");
-  const hasPersonalOS = members.some((m) => m.handle === "personalos");
+  // EVE is the room agent (@eve). The older room agents (@assistant, @personalos) are no longer offered; their code
+  // stays for workspaces that already have them, and `@assistant` now asks EVE (feltkit/messages.ts).
+  const hasEve = members.some((m) => m.handle === "eve");
+  useEnsureEve(workspaceId, isAdmin && Boolean(ws.data), hasEve, toasts);
+  if (ws.error && ws.error.code !== "NOT_FOUND" && ws.error.code !== "FORBIDDEN") return <div className="center"><div className="card narrow error-text" role="alert">{ws.error.message}</div></div>;
 
   return (
     <div className={`app pane-${pane} ${panel ? "with-panel" : ""}`}>
@@ -99,15 +101,12 @@ export function WorkspaceView(props: { workspaceId: string; me: Me; live: boolea
         </div>
         <div className="side-actions">
           {canManage && <button className="side-btn" onClick={() => setModal("invite")}>＋ Invite people</button>}
-          {isAdmin && !hasAgent && <AddAgentButton toasts={toasts} />}
-          {isAdmin && !hasPersonalOS && <AddPersonalOSButton toasts={toasts} />}
           <button className="side-btn" onClick={() => { setView("chat"); openPanel({ kind: "members" }); }}>👥 Members · {members.length}</button>
           {ws.data?.myRole !== "guest" && <button className="side-btn" onClick={() => { setView("chat"); openPanel({ kind: "activity" }); }}>🕘 Activity</button>}
           <button className="side-btn" aria-current={view === "settings" ? "page" : undefined} onClick={() => { setView("settings"); setPane("chat"); }}>⚙ Workspace settings</button>
         </div>
         {ws.data?.myRole !== "guest" && (
           <Section title="EVE">
-            <ChanRow active={view === "eve"} onClick={() => { setView("eve"); setPane("chat"); setPanel(null); }} unread={0} mentions={0} icon="◆" label="Objectives" />
             <ChanRow active={view === "board"} onClick={() => { setView("board"); setPane("chat"); setPanel(null); }} unread={0} mentions={0} icon="▦" label="Board" />
           </Section>
         )}
@@ -137,13 +136,12 @@ export function WorkspaceView(props: { workspaceId: string; me: Me; live: boolea
       <main className="main" aria-label={view === "chat" ? "Conversation" : view === "settings" ? "Workspace settings" : "Account"}>
         <AuthNotices className="notice" />
         <VerifyEmailBanner className="notice" />
-        {view === "eve" ? <EveScreen isAdmin={isAdmin} toasts={toasts} onBack={() => setView("chat")} onBoard={() => setView("board")} />
-        : view === "board" ? <BoardScreen onBack={() => setView("chat")} onEve={() => setView("eve")} />
+        {view === "board" ? <BoardScreen onBack={() => setView("chat")} />
         : view !== "chat" ? (
           <div className="settings-view">
             <header className="conv-head"><button className="icon-btn back" onClick={() => setPane("nav")} aria-label="Back to conversations">‹</button><h1>{view === "settings" ? "Workspace settings" : "Your account"}</h1><button className="ghost small" onClick={() => setView("chat")}>Back to conversations</button></header>
             <div className="settings-body">
-              {view === "settings" ? <>{isAdmin && !hasAgent && <section className="fk-section agent-box"><h3>Room agent</h3><p className="muted small">@assistant summarizes conversations and writes project plans. It joins as a member with the agent role and reads only conversations it is brought into.</p><AddAgentButton toasts={toasts} /></section>}{isAdmin && !hasPersonalOS && <section className="fk-section agent-box"><h3>PersonalOS</h3><p className="muted small">@personalos works for whoever mentions it, in their own PersonalOS account, once they link it there. It reads only conversations it is brought into, and keeps people's private PersonalOS data out of shared conversations.</p><AddPersonalOSButton toasts={toasts} /></section>}<TenantSettings /></> : <AccountSettings />}
+              {view === "settings" ? <><section className="fk-section agent-box"><h3>EVE, the room agent</h3><p className="muted small">Mention <span className="mention">@eve</span> with an objective in any room. EVE plans it into tasks, runs each in its own Linux machine (unkernel), checks the results by running them, and answers in the thread. Everyone in the room sees the work under the message. {hasEve ? "EVE is in this workspace." : isAdmin ? "Adding EVE…" : "EVE joins the next time an admin opens this workspace."}</p></section><TenantSettings /></> : <AccountSettings />}
             </div>
           </div>
         ) : channelId ? (
@@ -231,27 +229,6 @@ function Empty({ title, body, children }: { title: string; body: string; childre
   return <div className="empty"><h3>{title}</h3><p className="muted">{body}</p>{children}</div>;
 }
 
-/**
- * Add the room agent: a FeltKit member with the role "agent" (FeltKit adds agent identities directly;
- * people are invited), then make sure it has a profile so people can mention it.
- */
-/**
- * Add PersonalOS: an agent identity added the FeltKit way, then its profile so people can mention it.
- * It acts for whoever mentions it, in that person's own PersonalOS account (after they link it there).
- */
-function AddPersonalOSButton({ toasts }: { toasts: Toasts }) {
-  const client = useFeltKit();
-  const ensure = useMutation(api.personalos.add);
-  const add = async () => {
-    try {
-      await client.addMember("personalos", "agent").catch((e) => { if (e?.code !== "CONFLICT") throw e; });
-      await ensure({});
-      toasts.info("@personalos joined. Each person links their own PersonalOS account before it acts for them.");
-    } catch (e) { toasts.error(e); }
-  };
-  return <button className="side-btn" onClick={() => void add()}>✦ Add @personalos</button>;
-}
-
 /** What a PersonalOS request is doing, in words (its lifecycle as PersonalOS reports it). */
 const PHASES: Record<string, string> = {
   received: "received your request, working on it…", understanding: "is understanding your request…", working: "is working on it…",
@@ -278,18 +255,6 @@ function PersonalOSRequests({ requests, me, toasts }: { requests: Array<{ id: st
   ))}</>;
 }
 
-function AddAgentButton({ toasts }: { toasts: Toasts }) {
-  const client = useFeltKit();
-  const list = useMutation(api.agents.add);
-  const add = async () => {
-    try {
-      await client.addMember("assistant", "agent").catch((e) => { if (e?.code !== "CONFLICT") throw e; });
-      await list({});
-      toasts.info("@assistant joined. Mention it in any conversation.");
-    } catch (e) { toasts.error(e); }
-  };
-  return <button className="side-btn" onClick={() => void add()}>🤖 Add @assistant</button>;
-}
 
 // ── Conversation ────────────────────────────────────────────────────────────
 
@@ -372,7 +337,7 @@ function Conversation(props: { channelId: string; me: Me; members: Member[]; now
   );
 }
 
-type Msg = { id: string; seq: number; rootId: string | null; author: { id: string; displayName: string; handle: string; kind: string }; text: string; deleted: boolean; createdAt: number; editedAt: number | null; replyCount: number; lastReplyAt: number | null; attachments: Array<{ id: string; name: string; size: number; contentType: string }>; reactions: Array<{ emoji: string; count: number; mine: boolean; names: string[] }>; shared: { id: string; title: string; tasks: number } | null };
+type Msg = { id: string; seq: number; rootId: string | null; author: { id: string; displayName: string; handle: string; kind: string }; text: string; deleted: boolean; createdAt: number; editedAt: number | null; replyCount: number; lastReplyAt: number | null; attachments: Array<{ id: string; name: string; size: number; contentType: string }>; reactions: Array<{ emoji: string; count: number; mine: boolean; names: string[] }>; shared: { id: string; title: string; tasks: number } | null; objectiveId?: string | null };
 
 function MessageList({ items, me, onOpenThread, onOpenPlan, toasts, lastReadSeq, inThread }: { items: Msg[]; me: Me; onOpenThread?: (id: string) => void; onOpenPlan: (id: string) => void; toasts: Toasts; lastReadSeq?: number; inThread?: boolean }) {
   let prevDay = "";
@@ -424,6 +389,7 @@ function MessageRow({ m, me, grouped, onOpenThread, onOpenPlan, toasts }: { m: M
             <div className="row"><button type="submit" className="small" disabled={!editing.trim()}>Save</button><button type="button" className="ghost small" onClick={() => setEditing(null)}>Cancel</button></div>
           </form>
         ) : m.text && <div className="msg-text"><RichText text={m.text} />{m.editedAt && <span className="muted small"> (edited)</span>}</div>}
+        {m.objectiveId && <EveRequest id={m.objectiveId} me={me} toasts={toasts} />}
         {m.attachments.map((a) => (
           <button key={a.id} className="file-chip" onClick={() => void download(a)} title={`Download ${a.name}`} aria-label={`Download ${a.name}, ${bytes(a.size)}`}>
             <span className="file-icon">{a.contentType.startsWith("image/") ? "🖼" : "📄"}</span><span><strong>{a.name}</strong><br /><span className="muted small">{bytes(a.size)} · Download</span></span>
@@ -650,7 +616,7 @@ function Details(props: { channelId: string; me: Me; members: Member[]; online: 
       </section>
       <section>
         <h3>Plans</h3>
-        {(plans.data ?? []).filter((p) => p.channelId === c.id).length === 0 ? <p className="muted small">Ask <span className="mention">@assistant</span> to “summarize this and create a project plan”.</p> : (
+        {(plans.data ?? []).filter((p) => p.channelId === c.id).length === 0 ? <p className="muted small">No plans in this conversation.</p> : (
           <ul className="files">{plans.data!.filter((p) => p.channelId === c.id).map((p) => <li key={p.id}><button className="link" onClick={() => props.onOpenPlan(p.id)}>📋 {p.title}</button></li>)}</ul>
         )}
       </section>

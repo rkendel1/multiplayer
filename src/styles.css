@@ -408,3 +408,20 @@ mark { background: var(--mention); color: inherit; }
   .ef-board-row { grid-template-columns: 1fr; gap: 6px; }
   .foundry-body { padding: 14px 16px 32px; }
 }
+
+/* EVE's request card under the message that asked (src/Foundry.tsx EveRequest) */
+.ef-request { margin-top: 8px; border: 1px solid var(--line); border-left: 3px solid var(--brand); border-radius: 10px; background: var(--surface-2); padding: 8px 12px; display: flex; flex-direction: column; gap: 8px; max-width: 980px; }
+.ef-request.ok { border-left-color: var(--ok); }
+.ef-request.warn { border-left-color: #d89b2b; }
+.ef-request.bad { border-left-color: var(--danger); }
+.ef-request.run { border-left-color: var(--accent); }
+.ef-request-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 13.5px; }
+.ef-request-mark { color: var(--brand); }
+.ef-request-summary { margin: 0; font-size: 13.5px; }
+.ef-request-body { display: flex; flex-direction: column; gap: 10px; }
+.ef-tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--line); }
+.ef-tabs button { background: transparent; color: var(--muted); border-radius: 6px 6px 0 0; font-weight: 600; font-size: 13px; padding: 5px 12px; border-bottom: 2px solid transparent; }
+.ef-tabs button.on { color: var(--ink); border-bottom-color: var(--brand); }
+.ef-board.compact .ef-board-row { grid-template-columns: 86px 130px 1fr; padding: 8px 10px; }
+.ef-request .ef-stage, .ef-request .ef-board { background: var(--surface); }
+@media (max-width: 860px) { .ef-board.compact .ef-board-row { grid-template-columns: 1fr; } }
