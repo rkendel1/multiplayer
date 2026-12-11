@@ -5,6 +5,7 @@ import { Logo } from "./App";
 import { ThemeToggle } from "./theme";
 import { ago, Avatar, bytes, clock, day, Modal, useNow, type useToasts } from "./ui";
 import { BoardScreen, EveRequest, useEnsureEve } from "./Foundry";
+import { channelFromHash, conversationHash, workplaceReturnUrl } from "./navigation";
 import { DeploymentCard, DeploymentsScreen, DeployTargets, OperatorSetup } from "./Deploy";
 
 type Toasts = ReturnType<typeof useToasts>;
@@ -29,7 +30,14 @@ export function WorkspaceView(props: { workspaceId: string; me: Me; live: boolea
   useEffect(() => { if (view === "board" || view === "deployments") history.replaceState(null, "", `#${view}`); else if (location.hash === "#board" || location.hash === "#deployments") history.replaceState(null, "", location.pathname + location.search); }, [view]);
   const ws = useQueryState(api.workspaces.get, { workspaceId });
   const chans = useQueryState(api.channels.list, { workspaceId });
-  const [channelId, setChannelId] = useState<string | null>(() => sessionStorage.getItem(`mp:ch:${workspaceId}`));
+  // A conversation address (#/c/<channelId>; src/navigation.ts) wins over the remembered one. Whether the person may
+  // read it is the server's decision (feltkit/_authz.ts); an unknown or unreadable one shows "Conversation unavailable".
+  const [channelId, setChannelId] = useState<string | null>(() => channelFromHash(location.hash) ?? sessionStorage.getItem(`mp:ch:${workspaceId}`));
+  useEffect(() => {
+    const onHash = () => { const id = channelFromHash(location.hash); if (id) { setView("chat"); setChannelId(id); setPane("chat"); } };
+    window.addEventListener("hashchange", onHash);
+    return () => window.removeEventListener("hashchange", onHash);
+  }, []);
   const [panel, setPanel] = useState<Panel>(null);
   const [pane, setPane] = useState<"nav" | "chat" | "panel">("chat");
   const [modal, setModal] = useState<null | "channel" | "dm" | "invite" | "addMembers">(null);
@@ -66,7 +74,12 @@ export function WorkspaceView(props: { workspaceId: string; me: Me; live: boolea
       setChannelId(first?.id ?? null);
     }
   }, [chans.data, channelId]);
-  useEffect(() => { if (channelId) sessionStorage.setItem(`mp:ch:${workspaceId}`, channelId); }, [channelId]);
+  useEffect(() => {
+    if (!channelId) return;
+    sessionStorage.setItem(`mp:ch:${workspaceId}`, channelId);
+    // Keep the address equal to what is open, so it can be reloaded, shared and handed back to Workplace.
+    if (view === "chat" && location.hash !== conversationHash(channelId)) history.replaceState(null, "", location.pathname + location.search + conversationHash(channelId));
+  }, [channelId, view]);
 
   // Removed from the workspace (or demoted) while looking at it: FeltKit's session has no workspace
   // role here any more. Ask FeltKit again; the shell then shows the remaining workspaces.
@@ -93,7 +106,7 @@ export function WorkspaceView(props: { workspaceId: string; me: Me; live: boolea
 
   return (
     <div className={`app pane-${pane} ${panel ? "with-panel" : ""}`}>
-      <TopBar live={props.live} wsName={ws.data?.name ?? "…"} onSearch={(q) => { setView("chat"); openPanel({ kind: "search", q }); }} onInbox={() => { setView("chat"); openPanel({ kind: "inbox" }); }} onNav={() => setPane("nav")} onAccount={() => { setView("account"); setPane("chat"); }} />
+      <TopBar channelId={view === "chat" ? channelId : null} live={props.live} wsName={ws.data?.name ?? "…"} onSearch={(q) => { setView("chat"); openPanel({ kind: "search", q }); }} onInbox={() => { setView("chat"); openPanel({ kind: "inbox" }); }} onNav={() => setPane("nav")} onAccount={() => { setView("account"); setPane("chat"); }} />
       <nav className="sidebar" aria-label="Conversations">
         <div className="ws-head">
           <span className="ws-icon">{ws.data?.name[0] ?? "·"}</span>
@@ -171,13 +184,16 @@ export function WorkspaceView(props: { workspaceId: string; me: Me; live: boolea
   );
 }
 
-function TopBar(props: { wsName: string; live: boolean; onSearch: (q: string) => void; onInbox: () => void; onNav: () => void; onAccount: () => void }) {
+function TopBar(props: { channelId: string | null; wsName: string; live: boolean; onSearch: (q: string) => void; onInbox: () => void; onNav: () => void; onAccount: () => void }) {
   const auth = useAuth();
   const client = useFeltKit();
   const devUsers = auth.session?.devUsers ?? [];
   const [q, setQ] = useState("");
   const inbox = useQueryState(api.inbox.list, { unread: true });
   const n = inbox.data?.length ?? 0;
+  // Back to Workplace (docs/NAVIGATION.md): only when this deployment names one; it carries the open conversation's id.
+  const workplace = useQueryState(api.navigation.workplace, {});
+  const origin = workplace.data?.origin ?? null;
   return (
     <header className="topbar">
       <button className="icon-btn nav-toggle" onClick={props.onNav} aria-label="Show conversations">☰</button>
@@ -189,6 +205,7 @@ function TopBar(props: { wsName: string; live: boolean; onSearch: (q: string) =>
         <span className={`live ${props.live ? "on" : ""}`} title={props.live ? "Live: changes appear immediately" : "Reconnecting… changes will catch up from the database"}>
           <span className="dot" /> <span className="live-label">{props.live ? "Live" : "Reconnecting"}</span>
         </span>
+        {origin && <a className="ghost workplace-link" data-testid="workplace-link" href={workplaceReturnUrl(origin, props.channelId ? { surface: "conversation", type: "conversation", id: props.channelId } : { surface: "conversations" })}>Workplace ↩</a>}
         <button className="icon-btn bell" onClick={props.onInbox} aria-label={`Notifications, ${n} unread`}>🔔{n > 0 && <span className="badge">{n}</span>}</button>
         {devUsers.length > 0 && devUsers.some((u) => u.id === auth.user?.id) && (
           <select className="identity" value={auth.user?.id} onChange={(e) => void (e.target.value ? client.signInAsDevUser(e.target.value) : auth.signOut())} aria-label="Signed in as (development)">
@@ -287,7 +304,6 @@ function Conversation(props: { channelId: string; me: Me; members: Member[]; now
     if (el && atBottom.current) el.scrollTop = el.scrollHeight;
   }, [msgs.data]);
 
-  if (ch.error) return <Empty title="Conversation unavailable" body={ch.error.code === "NOT_FOUND" ? "It doesn't exist, or you're no longer a member." : ch.error.message} />;
   const c = ch.data;
   // Typing: an ephemeral event for this conversation (app.event + useEvent); each lasts 5 s unless renewed.
   const [typers, setTypers] = useState<Record<string, { name: string; until: number }>>({});
@@ -300,6 +316,8 @@ function Conversation(props: { channelId: string; me: Me; members: Member[]; now
   const typing = useMemo(() => Object.values(typers).filter((x) => x.until > Date.now()).map((x) => ({ displayName: x.name })), [typers, tick]);
   const working = (requests.data ?? []).filter((r) => r.status === "pending" && !r.phase);
   const title = !c ? "…" : c.kind === "dm" || c.kind === "group" ? c.members.filter((m) => m.participantId !== me.id).map((m) => m.displayName).join(", ") || me.displayName : c.name;
+  // After every hook: returning above them made React throw ("Rendered fewer hooks") as soon as the error arrived.
+  if (ch.error) return <Empty title="Conversation unavailable" body={ch.error.code === "NOT_FOUND" ? "It doesn't exist, or you're no longer a member. If it is in another workspace, switch to that workspace first." : ch.error.message} />;
 
   return (
     <div className="conversation">
