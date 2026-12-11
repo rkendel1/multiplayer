@@ -1,7 +1,7 @@
 # Navigation (AppPort/ui/1)
 
 Multiplayer publishes its own navigation so a host, such as Boundry Workplace, can link to it without keeping a
-copy of its routes. It uses the existing AppPort/ui/1 contract (`@appport/protocol` 1.5.0, `ui.ts`). It adds no
+copy of its routes. It uses the existing AppPort/ui/1 contract (`@appport/protocol` 1.9.1, `ui.ts`). It adds no
 other protocol.
 
 ## What is published

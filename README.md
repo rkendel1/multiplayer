@@ -212,7 +212,7 @@ DEPLOYER_DEPLOY_TIMEOUT_MS=8000 EVE_MODEL=deterministic FELTKIT_VERCEL_CLI=$PWD/
 node scripts/deploy-failures-e2e.mjs
 ```
 
-**What was verified, and what was not.** Everything above ran against the real stack (FeltKit 0.5.4, real unkernel
+**What was verified, and what was not.** Everything above ran against the real stack (FeltKit 0.6.3, real unkernel
 machines, FeltKit's real build and deployment commands) with the stand-in Vercel CLI. No deployment to a real Vercel
 account was made while building this: none was available. With a real token, project and FeltDB settings, the same
 code runs the real Vercel CLI (`npx vercel`).

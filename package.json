@@ -38,12 +38,12 @@
   },
   "dependencies": {
     "@ai-sdk/openai-compatible": "3.0.97",
-    "@appport/eve-world-feltdb": "0.1.1",
-    "@appport/protocol": "1.5.0",
-    "@authboundry/local": "0.1.1",
-    "@feltdb/core": ">=0.25.0 <0.26.0",
-    "@feltdb/feltkit": "0.5.4",
-    "eve": "npm:@appport/eve@1.1.2",
+    "@appport/eve-world-feltdb": "0.2.0",
+    "@appport/protocol": "1.9.1",
+    "@authboundry/local": "0.2.0",
+    "@feltdb/core": ">=0.26.0 <0.27.0",
+    "@feltdb/feltkit": "0.6.3",
+    "eve": "npm:@appport/eve@2.0.0",
     "react": "19.3.1",
     "react-dom": "19.3.1",
     "unkernel": "0.3.0-261130-3ef745b"

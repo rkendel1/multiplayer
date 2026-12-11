@@ -116,7 +116,7 @@ const APP_FILES: Record<string, string> = {
   "package.json": JSON.stringify({
     name: "launch-countdown", private: true, version: "0.1.0", type: "module",
     scripts: { dev: "feltkit dev", build: "feltkit build", start: "feltkit start" },
-    dependencies: { "@feltdb/feltkit": "0.5.4", react: "19.3.1", "react-dom": "19.3.1" },
+    dependencies: { "@feltdb/feltkit": "0.6.3", react: "19.3.1", "react-dom": "19.3.1" },
     devDependencies: { "@vitejs/plugin-react": "6.3.0", vite: "8.3.8" },
   }, null, 2),
   "feltkit/app.ts": `import { feltkit, s } from "@feltdb/feltkit";

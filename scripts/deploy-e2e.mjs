@@ -47,7 +47,7 @@ expect(d1?.status === "ready" && /^https:\/\/.+\.vercel\.app$/.test(d1.url ?? ""
 expect(Boolean(d1?.providerDeploymentId) && d1?.initiatedBy.type === "eve", `provider deployment id ${d1?.providerDeploymentId}, initiated by EVE`);
 const rec1 = await ada.query(api.deploy.detail, { id: d1.deploymentId });
 expect(rec1.initiatedBy.onBehalfOf?.id?.endsWith("ada") && Boolean(rec1.authorization.grantRef), `EVE acted for ${rec1.initiatedBy.onBehalfOf?.id} under grant ${rec1.authorization.grantRef}`);
-expect(rec1.operation.feltkit.startsWith("@feltdb/feltkit 0.5.4: feltkit deploy --target vercel; feltkit vercel deploy"), `FeltKit's own deployment ran: ${rec1.operation.feltkit}`);
+expect(rec1.operation.feltkit.startsWith("@feltdb/feltkit 0.6.3: feltkit deploy --target vercel; feltkit vercel deploy"), `FeltKit's own deployment ran: ${rec1.operation.feltkit}`);
 expect(rec1.source.files.length === 5 && rec1.source.digest.length === 64, `source artifact: ${rec1.source.files.length} files, digest ${rec1.source.digest.slice(0, 12)}`);
 
 const second = await askEve(ada, followUp, first.messageId);
