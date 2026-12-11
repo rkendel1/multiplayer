@@ -173,7 +173,7 @@ const ref = (name) => ({ name, kind: "query" });
     if (!bridgeToken) throw new Error("feltkit session create printed no token");
     const mpState = fs.mkdtempSync(path.join(os.tmpdir(), "anywhere-mp-"));
     await start("multiplayer", "npx", ["feltkit", "dev", "--port", String(PORTS.multiplayer)], {
-      cwd: ROOT, env: { FELTKIT_STATE_DIR: mpState, PERSONALOS_URL: POS, FELTKIT_CREDENTIAL_PERSONALOS_BRIDGE: bridgeToken, FELTKIT_CREDENTIAL_PERSONALOS_EVENTS: EVENTS_SECRET, MULTIPLAYER_INSTANCE: INSTANCE }, ready: `${MP}/api/session`,
+      cwd: ROOT, env: { FELTKIT_STATE_DIR: mpState, FELTKIT_SHOW_SECRETS: "1", PERSONALOS_URL: POS, FELTKIT_CREDENTIAL_PERSONALOS_BRIDGE: bridgeToken, FELTKIT_CREDENTIAL_PERSONALOS_EVENTS: EVENTS_SECRET, MULTIPLAYER_INSTANCE: INSTANCE }, ready: `${MP}/api/session`,
     });
     // Events: Multiplayer accepts PersonalOS as an inbound integration; PersonalOS sends interaction.updated
     // there, signed with the same secret. Both registered by an operator through Studio's admin API.

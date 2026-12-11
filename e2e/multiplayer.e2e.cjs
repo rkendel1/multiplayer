@@ -12,7 +12,9 @@
  *
  *   SHOTS=e2e/screenshots node e2e/multiplayer.e2e.cjs   (the default)
  *
- * Against a server you started yourself (then DEV_LOG must name the file the dev server writes to):
+ * It starts it with FELTKIT_SHOW_SECRETS=1: FeltKit redacts sign-in codes and invitation links in
+ * piped output otherwise. Against a server you started yourself (`feltkit dev --show-secrets`; DEV_LOG
+ * must name the file the dev server writes to):
  *
  *   BASE=http://localhost:3000 DEV_LOG=/tmp/dev.log node e2e/multiplayer.e2e.cjs
  */
@@ -74,7 +76,7 @@ async function waitFor(url, timeout = 60000) {
   fs.mkdirSync(SHOTS, { recursive: true });
   if (!process.env.BASE) {
     const state = fs.mkdtempSync(path.join(os.tmpdir(), "mp-e2e-"));
-    start("npx", ["feltkit", "dev", "--port", String(PORT)], { FELTKIT_STATE_DIR: state }, (s) => { devOut += s; });
+    start("npx", ["feltkit", "dev", "--port", String(PORT)], { FELTKIT_STATE_DIR: state, FELTKIT_SHOW_SECRETS: "1" }, (s) => { devOut += s; });
     await waitFor(`${BASE}/api/session`);
   }
   const browser = await chromium.launch();
