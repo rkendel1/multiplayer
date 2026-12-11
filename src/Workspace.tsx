@@ -304,7 +304,6 @@ function Conversation(props: { channelId: string; me: Me; members: Member[]; now
     if (el && atBottom.current) el.scrollTop = el.scrollHeight;
   }, [msgs.data]);
 
-  if (ch.error) return <Empty title="Conversation unavailable" body={ch.error.code === "NOT_FOUND" ? "It doesn't exist, or you're no longer a member. If it is in another workspace, switch to that workspace first." : ch.error.message} />;
   const c = ch.data;
   // Typing: an ephemeral event for this conversation (app.event + useEvent); each lasts 5 s unless renewed.
   const [typers, setTypers] = useState<Record<string, { name: string; until: number }>>({});
@@ -317,6 +316,8 @@ function Conversation(props: { channelId: string; me: Me; members: Member[]; now
   const typing = useMemo(() => Object.values(typers).filter((x) => x.until > Date.now()).map((x) => ({ displayName: x.name })), [typers, tick]);
   const working = (requests.data ?? []).filter((r) => r.status === "pending" && !r.phase);
   const title = !c ? "…" : c.kind === "dm" || c.kind === "group" ? c.members.filter((m) => m.participantId !== me.id).map((m) => m.displayName).join(", ") || me.displayName : c.name;
+  // After every hook: returning above them made React throw ("Rendered fewer hooks") as soon as the error arrived.
+  if (ch.error) return <Empty title="Conversation unavailable" body={ch.error.code === "NOT_FOUND" ? "It doesn't exist, or you're no longer a member. If it is in another workspace, switch to that workspace first." : ch.error.message} />;
 
   return (
     <div className="conversation">
