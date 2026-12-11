@@ -18,6 +18,7 @@
  */
 import { feltkit, s } from "@feltdb/feltkit";
 import { authorize } from "./_authz.js";
+import { singleSignOn } from "./_sso.js";
 
 /**
  * Workspace permissions, least privilege first: each role lists exactly what it holds, and each is
@@ -47,6 +48,9 @@ const MEMBER = [...GUEST, "channels.create", "channels.join", "channels.converse
 // deploy targets it may use, and deploy to production.
 const ADMIN = [...MEMBER, "agents.manage", "tenant.members.manage", "feltkit.workers.write", "deploy.manage", "deploy.production"];
 const OWNER = [...ADMIN, "workspaces.seed", "tenant.*"];
+
+/** The deployment's single sign-on (feltkit/_sso.ts): with it, the only way in (no password, no e-mailed link). */
+const sso = singleSignOn();
 
 export const app = feltkit({
   name: "multiplayer",
@@ -88,7 +92,8 @@ export const app = feltkit({
     operator: ["intelligence.*", "credential.*", "configuration.*", "apikeys.*", "webhooks.*", "jobs.*", "schedules.*", "feltkit.operations.*"],
   },
   auth: {
-    accounts: { roles: ["person"], password: true, magicLink: true, email: { from: "auth@multiplayer.example" } },
+    accounts: { roles: ["person"], password: !sso, magicLink: !sso, email: { from: "auth@multiplayer.example" } },
+    ...(sso ? { providers: sso.providers } : {}),
     tenant: { name: "workspace", roles: ["owner", "admin", "member", "guest", "agent", "eve", "fleet", "deployer"] },
   },
   // Conversation policy: one function for every call (feltkit/_authz.ts).
