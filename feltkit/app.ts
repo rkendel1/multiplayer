@@ -129,6 +129,14 @@ export const app = feltkit({
   // The fleet: unkernel machines (a Linux kernel compiled to WebAssembly) in this process's worker threads. It acts
   // only through functions, as component:fleet, in a workspace an admin added it to (with EVE).
   components: {
+    // GET /v1/ui: this app's navigation publication (AppPort/ui/1). No authority, no data: see components/ui.ts.
+    ui: {
+      entry: "components/ui.ts",
+      routes: ["/v1/"],
+      principal: { id: "component:ui", roles: [] },
+      network: "none",
+      description: "The AppPort/ui/1 navigation publication at GET /v1/ui.",
+    },
     fleet: {
       entry: "fleet/component.ts",
       routes: ["/_fleet/"],
