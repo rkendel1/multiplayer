@@ -172,7 +172,7 @@ const m = (name) => ({ name, kind: "mutation" });
     if (!bridgeToken) throw new Error("feltkit session create printed no token");
     SECRETS.add(bridgeToken);
     const mpState = fs.mkdtempSync(path.join(os.tmpdir(), "continuity-mp-"));
-    await start("multiplayer", "npx", ["feltkit", "dev", "--port", String(PORTS.multiplayer)], { cwd: ROOT, env: { FELTKIT_STATE_DIR: mpState, PERSONALOS_URL: POS, FELTKIT_CREDENTIAL_PERSONALOS_BRIDGE: bridgeToken, MULTIPLAYER_INSTANCE: INSTANCE }, ready: `${MP}/api/session` });
+    await start("multiplayer", "npx", ["feltkit", "dev", "--port", String(PORTS.multiplayer)], { cwd: ROOT, env: { FELTKIT_STATE_DIR: mpState, FELTKIT_SHOW_SECRETS: "1", PERSONALOS_URL: POS, FELTKIT_CREDENTIAL_PERSONALOS_BRIDGE: bridgeToken, MULTIPLAYER_INSTANCE: INSTANCE }, ready: `${MP}/api/session` });
   } catch (e) {
     console.log(`ENVIRONMENT: the stack could not start: ${e.message}`);
     evidence.environment = String(e.message);

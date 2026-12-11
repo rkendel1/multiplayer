@@ -1,7 +1,7 @@
 import { s } from "@feltdb/feltkit";
 import { app, participants } from "./app.js";
 import { me as requireMe } from "./_authz.js";
-import { enterWorkspace, ensureDefaultChannels } from "./_ops.js";
+import { enterWorkspace, ensureDefaultChannels, ROOM_AGENT } from "./_ops.js";
 import { baseHandle, record } from "./_util.js";
 
 const Participant = s.doc(participants);
@@ -73,6 +73,10 @@ export async function freeHandle(ctx: { db: { find(c: any, f: any): Promise<any[
  * Delegation: what the caller lets Multiplayer's agents do on their behalf, kept by AuthBoundry (the
  * owner of delegated authority). Each person grants and revokes only their own. Revoking takes effect
  * on the agent's next call (policy channels.manage.delegated, feltkit/policies.ts).
+ *
+ * A grant names the agent it is for: the room agent (agents.ts), the one that manages conversations.
+ * With a local authority FeltKit decides an agent caller as that agent, with only the grants made to
+ * it; a grant to the application's executor never allows an agent (FeltKit docs/LOCAL-AUTHORITY.md).
  */
 const DELEGABLE = ["channels.manage"] as const;
 export const delegations = app.action({
@@ -82,7 +86,7 @@ export const delegations = app.action({
 export const delegate = app.action({
   access: "authenticated",
   args: { capabilities: s.array(s.enum([...DELEGABLE]), { minItems: 1 }) },
-  handler: async (ctx, { capabilities }) => ctx.authority.grants.grant({ capabilities: [...capabilities] }),
+  handler: async (ctx, { capabilities }) => ctx.authority.grants.grant({ capabilities: [...capabilities], agent: ROOM_AGENT }),
 });
 export const revokeDelegation = app.action({
   access: "authenticated",
