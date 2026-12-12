@@ -189,8 +189,7 @@ export const recordRelease = app.mutation({
   visibility: "internal",
   args: { machineId: s.string() },
   handler: async (ctx, { machineId }) => {
-    const m = await ctx.db.get(machines, machineId);
-    if (!m) fail("NOT_FOUND", `No machine ${machineId}.`);
+    const m = await visibleMachine(ctx, machineId);
     if (m.status === "stopped" || m.status === "lost" || m.status === "error") return m.status;
     if (m.status === "busy") fail("FAILED_PRECONDITION", `Machine ${machineId} is running a task.`);
     ctx.afterCommit.work("fleet", "release", { machineId });

@@ -22,7 +22,9 @@ export async function note(ctx: any, objectiveId: string, type: string, data: Re
 
 export async function requireRunning(ctx: any, objectiveId: string) {
   const o = await ctx.db.get(objectives, objectiveId);
-  if (!o) fail("NOT_FOUND", `No objective ${objectiveId}.`);
+  // Operating an objective (machines, commands, reviews, finishing) needs the same right as seeing it: whoever cannot
+  // read the room it was asked in is told it does not exist, before anything about its state is revealed.
+  if (!o || !(await visibleTo(ctx))(o)) fail("NOT_FOUND", `No objective ${objectiveId}.`);
   if (o.status !== "running") fail("FAILED_PRECONDITION", `Objective ${objectiveId} is ${o.status}, not running.`);
   return o;
 }
@@ -141,7 +143,9 @@ export async function eveSays(ctx: any, objective: { channelId?: string; message
 export async function visibleTo(ctx: any): Promise<(o: { channelId?: string }) => boolean> {
   const p = ctx.auth.principal;
   const [me] = p ? await ctx.db.find(participants, { principalId: p.id }) : [];
-  if (!me || me.kind === "agent") return () => true;
-  const readable = new Set((await readableChannels(ctx, me.id, ctx.auth.tenant?.role ?? "guest")).map((c: any) => c.id));
+  // EVE and the fleet (not people) act without a profile, inside this workspace only.
+  if (me?.kind === "agent" || (!me && p && p.type !== "user")) return () => true;
+  // A person without a profile yet belongs to no conversation: only the public rooms their role may read.
+  const readable = new Set((await readableChannels(ctx, me?.id ?? "", ctx.auth.tenant?.role ?? "guest")).map((c: any) => c.id));
   return (o) => !o.channelId || readable.has(o.channelId);
 }
