@@ -15,7 +15,7 @@
  */
 import { fail } from "@feltdb/feltkit";
 import { channelMembers, messages, participants } from "./app.js";
-import { PERSONALOS } from "./_ops.js";
+import { currentSeats, PERSONALOS } from "./_ops.js";
 import { selectContext } from "./_context.js";
 
 export const CONTRACT = "personalos.interaction/1";
@@ -32,7 +32,7 @@ export function instance(): string {
 const states = new Set(["completed", "failed", "cancelled", "refused"]);
 export const terminal = (phase: string | undefined) => !!phase && states.has(phase);
 
-type Ctx = { db: { get(c: any, id: string): Promise<any>; find(c: any, f?: any, o?: any): Promise<any[]>; query(c: any, q: any): Promise<{ records: any[]; exhausted?: boolean }> } };
+type Ctx = { db: { get(c: any, id: string): Promise<any>; find(c: any, f?: any, o?: any): Promise<any[]>; query(c: any, q: any): Promise<{ records: any[]; exhausted?: boolean }> }; tenancy: { members(): Promise<Array<{ principalId: string; type: string; role: string; generation?: number }>> } };
 
 /** The envelope for one request, built from what the PersonalOS agent may read here. */
 export async function envelope(ctx: Ctx, req: any, channel: any, workspace: { id: string; name: string }) {
@@ -41,7 +41,7 @@ export async function envelope(ctx: Ctx, req: any, channel: any, workspace: { id
   if (source.authorId !== req.requestedBy) fail("FORBIDDEN", "The request's author is not who it was recorded for.");
   const requester = await ctx.db.get(participants, req.requestedBy);
   if (!requester?.principalId || requester.persona || requester.kind !== "human") fail("FORBIDDEN", "Only a person with an account can ask PersonalOS.");
-  const members = await ctx.db.find(channelMembers, { channelId: channel.id });
+  const members = await currentSeats(ctx, await ctx.db.find(channelMembers, { channelId: channel.id }));
   const memberIds = new Set(members.map((m: any) => m.participantId));
   const assistant = (await ctx.db.find(participants, { principalId: PERSONALOS }))[0];
   const directWithAssistant = channel.kind === "dm" && memberIds.size === 2 && memberIds.has(requester.id) && !!assistant && memberIds.has(assistant.id);

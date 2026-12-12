@@ -378,3 +378,43 @@ test("the role table is least privilege: no wildcard grants to workspace roles, 
   assert.deepEqual(roles.person!.filter((p) => p.startsWith("webhooks.")).sort(), ["webhooks.deliver", "webhooks.emit"]);
   assert.ok(roles.operator!.includes("webhooks.*"));
 });
+
+test("a member removed from the workspace and admitted again does not regain the private conversations they were in", async () => {
+  const { t, ada, grace, ws } = await setup();
+  try {
+    const priv = await ada.mutation(api.channels.create, { workspaceId: ws, name: "leadership", kind: "private" });
+    await ada.mutation(api.messages.send, { channelId: priv, text: "before" });
+    const graceId = (await grace.query(api.me.get))!.participant.id;
+    await ada.mutation(api.channels.addMembers, { channelId: priv, participantIds: [graceId] });
+    assert.equal((await grace.query(api.messages.list, { channelId: priv })).items[0].text, "before");
+
+    await t.tenancy!.remove(await actor(t, ws, ADA), GRACE.id);
+    await ada.mutation(api.messages.send, { channelId: priv, text: "while removed" });
+    const back = await joinAs(t, ws, ADA, GRACE, "member");
+
+    // Back in the workspace: the public channels, as any member. Not the private one: that seat ended with the removal.
+    assert.ok(!(await back.query(api.channels.list, { workspaceId: ws })).some((c: any) => c.id === priv), "the private conversation is not listed");
+    await rejects(back.query(api.messages.list, { channelId: priv }), "NOT_FOUND");
+    await rejects(back.query(api.channels.get, { channelId: priv }), "NOT_FOUND");
+    await rejects(back.mutation(api.messages.send, { channelId: priv, text: "back door" }), "NOT_FOUND");
+    assert.ok(!(await ada.query(api.channels.get, { channelId: priv })).members.some((m: any) => m.participantId === graceId), "the room no longer lists her");
+
+    // Adding her again is a new decision, and then she is in (at her new membership).
+    await ada.mutation(api.channels.addMembers, { channelId: priv, participantIds: [graceId] });
+    assert.deepEqual((await back.query(api.messages.list, { channelId: priv })).items.map((m: any) => m.text), ["before", "while removed"]);
+  } finally { await t.close(); }
+});
+
+test("a member who was never removed keeps their private conversations (no change from the membership boundary)", async () => {
+  const { t, ada, grace, ws } = await setup();
+  try {
+    const priv = await ada.mutation(api.channels.create, { workspaceId: ws, name: "leadership", kind: "private" });
+    const graceId = (await grace.query(api.me.get))!.participant.id;
+    await ada.mutation(api.channels.addMembers, { channelId: priv, participantIds: [graceId] });
+    await ada.mutation(api.messages.send, { channelId: priv, text: "hello" });
+    await ada.mutation(api.channels.addMembers, { channelId: priv, participantIds: [] }).catch(() => undefined);
+    assert.ok((await grace.query(api.channels.list, { workspaceId: ws })).some((c: any) => c.id === priv && c.isMember));
+    assert.equal((await grace.query(api.messages.list, { channelId: priv })).items[0].text, "hello");
+    assert.ok((await ada.query(api.channels.get, { channelId: priv })).members.some((m: any) => m.participantId === graceId));
+  } finally { await t.close(); }
+});

@@ -2,7 +2,7 @@ import { fail, s } from "@feltdb/feltkit";
 import { agentRequests, app, attachments, channelMembers, messages, participants, reactions, sharedObjects } from "./app.js";
 import { EVE_HANDLE, requestFromMessage } from "./_foundry.js";
 import { readableChannels, loadChannel, loadWorkspace } from "./_authz.js";
-import { insertMessage, inWorkspace, joinChannel, PERSONALOS, ROOM_AGENT } from "./_ops.js";
+import { currentSeats, insertMessage, inWorkspace, joinChannel, PERSONALOS, ROOM_AGENT } from "./_ops.js";
 import { mentionedHandles, record } from "./_util.js";
 
 const PAGE = 60;
@@ -128,7 +128,7 @@ export const send = app.mutation({
     // A direct message to PersonalOS is a request to it, mention or not.
     const asked = [...mentioned];
     if (channel.kind === "dm" && participant.kind === "human" && !asked.some((p) => p.principalId === PERSONALOS)) {
-      for (const m of await ctx.db.find(channelMembers, { channelId })) {
+      for (const m of await currentSeats(ctx, await ctx.db.find(channelMembers, { channelId }))) {
         const other = m.participantId !== participant.id ? await ctx.db.get(participants, m.participantId) : null;
         if (other?.principalId === PERSONALOS && (await inWorkspace(ctx, other))) asked.push(other);
       }
