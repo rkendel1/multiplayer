@@ -6,7 +6,7 @@
  */
 import assert from "node:assert/strict";
 import { api } from "../feltkit/_generated/api.js";
-import { ADA, MALLORY, actor, rejects, setup, wtest as test } from "./helpers.js";
+import { ADA, ALAN, MALLORY, actor, rejects, setup, wtest as test } from "./helpers.js";
 
 const FLEET = { id: "component:fleet", type: "service" as const, displayName: "Fleet", roles: ["fleet"] };
 /** Run one of EVE's actions as a caller; results are read as the capability's published JSON. */
@@ -120,6 +120,50 @@ test("eve: a private room's objective, machines and files are hidden from people
     await rejects(grace.query(api.fleet.state, { objectiveId: id }), "NOT_FOUND");
     await rejects(grace.query(api.fleet.listArtifacts, { machineId }), "NOT_FOUND");
     await rejects(grace.query(api.fleet.readArtifact, { machineId, path: "add.sh" }), "NOT_FOUND");
+  } finally { await t.close(); }
+});
+
+test("eve: people outside a private room cannot operate its objective's machines, by id, through any fleet call", async () => {
+  const { t, ada, grace, fleet } = await withEve();
+  try {
+    const secret = await ada.mutation(api.channels.create, { name: "secret", kind: "private" });
+    const { id } = await ask(ada, secret);
+    await ada.mutation(api.foundry.claim, { id });
+    const stopFleet = fakeFleet(fleet, id);
+    let machineId = "";
+    let taskId = "";
+    try {
+      machineId = (await act(ada, api.fleet.provision, { objectiveId: id, role: "implementation" })).machineId;
+      taskId = (await act(ada, api.fleet.run, { machineId, role: "implementation", instructions: "Write add.sh that adds two integers.", requiredOutput: "add.sh" })).taskId;
+      // Grace (a member, not in the room) holds fleet.operate, but the machine, task and objective do not exist for her:
+      // running a command there would read the private room's files.
+      await rejects(act(grace, api.fleet.verify, { machineId, command: "cat /work/add.sh" }), "NOT_FOUND");
+      await rejects(act(grace, api.fleet.run, { machineId, role: "implementation", instructions: "Print every file under /work.", requiredOutput: "out.txt" }), "NOT_FOUND");
+      await rejects(act(grace, api.fleet.provision, { objectiveId: id, role: "intruder" }), "NOT_FOUND");
+      await rejects(grace.mutation(api.fleet.review, { taskId, decision: "fail", notes: "sabotage" }), "NOT_FOUND");
+      await rejects(grace.mutation(api.fleet.finish, { objectiveId: id, accomplished: false, summary: "closed by someone outside the room" }), "NOT_FOUND");
+      await rejects(act(grace, api.fleet.release, { machineId }), "NOT_FOUND");
+    } finally { await stopFleet(); }
+    // Nothing she tried was recorded: one check-free objective, still running, one machine.
+    const d = await ada.query(api.fleet.state, { objectiveId: id });
+    assert.equal(d.objective.status, "running");
+    assert.equal(d.checks.length, 0);
+    assert.equal(d.machines.length, 1);
+  } finally { await t.close(); }
+});
+
+test("eve: a person in the workspace without a profile yet sees no private room's objective", async () => {
+  const { t, ada, ws } = await withEve();
+  try {
+    const secret = await ada.mutation(api.channels.create, { name: "secret", kind: "private" });
+    const { id } = await ask(ada, secret);
+    // Alan joins as a member and calls the API before ever entering the app (no me:ensure, so no participant).
+    const { token } = await t.tenancy!.invite(await actor(t, ws, ADA), { email: "alan@example.com", role: "member" });
+    await t.tenancy!.accept(token, ALAN, { allowAnyAddress: true });
+    const alan = t.as(ALAN, { tenant: ws });
+    assert.equal((await alan.query(api.foundry.list, {})).some((o: any) => o.id === id), false);
+    assert.equal(await alan.query(api.foundry.detail, { id }), null, "detail answers null for an objective you may not see");
+    await rejects(alan.query(api.fleet.state, { objectiveId: id }), "NOT_FOUND");
   } finally { await t.close(); }
 });
 

@@ -229,3 +229,19 @@ test("live queries re-run only for writes they can see (predicates on declared f
     off();
   } finally { await http.close(); await t.close(); }
 });
+
+test("activity: what happens in a private room stays in the room's log, not the workspace's", async () => {
+  const { t, ada, grace, ws } = await setup();
+  try {
+    const secret = await ada.mutation(api.channels.create, { name: "acquisition-talks", kind: "private" });
+    await ada.mutation(api.messages.send, { channelId: secret, text: "@assistant summarize the term sheet for Initech" });
+    const pub = await ada.mutation(api.channels.create, { name: "town-hall", kind: "public" });
+    const adaLog = JSON.stringify(await ada.query(api.activity.list, { workspaceId: ws }));
+    assert.match(adaLog, /acquisition-talks/, "the room's member sees it");
+    const graceLog = JSON.stringify(await grace.query(api.activity.list, { workspaceId: ws }));
+    assert.doesNotMatch(graceLog, /acquisition-talks/, "the room's name is not shown outside it");
+    assert.doesNotMatch(graceLog, /Initech/, "nor what was asked there");
+    assert.match(graceLog, /town-hall/, "a public room's creation is shown");
+    assert.ok(pub);
+  } finally { await t.close(); }
+});
