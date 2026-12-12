@@ -15,8 +15,8 @@
  */
 import { defineComponent, type ComponentContext, type ComponentWorkItem } from "@feltdb/feltkit/server";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
-import { join, relative } from "node:path";
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { join, relative, sep } from "node:path";
 
 type Vm = Awaited<ReturnType<typeof import("unkernel/node").createKernel>>;
 type Machine = { id: string; vm: Vm; workDir: string; queue: Promise<unknown>; upstream: string | null };
@@ -67,24 +67,32 @@ function fxSettings(model: string) {
 
 const redact = (text: unknown, key?: string | null) => (key ? String(text ?? "").split(key).join("[redacted]") : String(text ?? ""));
 
-/** Every file the worker left in /work (not FX's home, the sanitizer's log, or the inputs it was given). */
-function capture(workDir: string, key?: string | null) {
+/**
+ * Every file the worker left in /work (not FX's home, the sanitizer's log, or the inputs it was given). Regular files
+ * only: a link the guest made lands on the host as a real link with whatever target the guest chose, so capture never
+ * follows one (lstat), and never reads a path that resolves outside the work directory (M1 T7).
+ */
+export function capture(workDir: string, key?: string | null) {
   const out: Array<{ path: string; bytes: number; sha256: string; text: string; truncated: boolean }> = [];
   const walk = (dir: string) => {
     for (const name of readdirSync(dir).sort()) {
       const abs = join(dir, name);
       const rel = relative(workDir, abs);
       if (HIDDEN.has(rel)) continue;
-      const st = statSync(abs);
+      const st = lstatSync(abs);
+      if (st.isSymbolicLink()) continue;
       if (st.isDirectory()) walk(abs);
-      else if (st.isFile() && st.size <= 2_000_000 && out.length < 200) {
+      else if (st.isFile() && st.size <= 2_000_000 && out.length < 200 && inside(realpathSync(abs))) {
         const raw = readFileSync(abs);
         const text = redact(raw.toString("utf8"), key);
         out.push({ path: rel, bytes: raw.length, sha256: createHash("sha256").update(raw).digest("hex"), text: text.slice(0, MAX_TEXT), truncated: text.length > MAX_TEXT });
       }
     }
   };
-  if (existsSync(workDir)) walk(workDir);
+  if (!existsSync(workDir)) return out;
+  const base = realpathSync(workDir);
+  const inside = (real: string) => real === base || real.startsWith(base + sep);
+  walk(workDir);
   return out;
 }
 
@@ -121,7 +129,9 @@ export default defineComponent(async (ctx: ComponentContext) => {
       distro: await distro,
       memoryMiB,
       worker: true,
-      net: { kind: "net", backend: { kind: "direct" }, hostLoopback: true },
+      // The host's own loopback (127.0.0.1 at 10.0.2.2 in the guest) holds this server's internal services: not
+      // reachable from a machine unless an operator opts in for a local development model (M1 T7).
+      net: { kind: "net", backend: { kind: "direct" }, hostLoopback: process.env.FLEET_HOST_LOOPBACK === "1" },
       mounts: { "/opt/fx": nodeFs(guestBin), "/work": nodeFs(workDir) },
     } as any);
     const machine: Machine = { id: machineId, vm, workDir, queue: Promise.resolve(), upstream: null };
