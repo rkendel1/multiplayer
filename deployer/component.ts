@@ -339,11 +339,23 @@ export default defineComponent(async (ctx: ComponentContext) => {
     };
   }
 
+  async function publicStatus() {
+    const h: any = await health();
+    const checks = Object.fromEntries(Object.entries(h.checks ?? {}).map(([k, c]: [string, any]) => [k, { state: c.state }]));
+    if (UNTRUSTED_BUILDS_OK()) {
+      const set = await Promise.all(["cloudflare", "fly", "appboundry"].map(async (p) => `${p}: ${(await ctx.credential(p).catch(() => null)) ? "set" : "not set"}`));
+      (checks as any).other = { state: "ready", detail: set.join(", ") };
+    }
+    return { state: h.state, checks };
+  }
+
   return {
     health,
     async request(_req, res) {
       res.writeHead(200, { "content-type": "application/json", "cache-control": "no-store" });
-      res.end(JSON.stringify(await health()));
+      // Public route (no sign-in): states and which platforms have a key (the setup page's checklist), never the running
+      // count or error text; those stay in health(), for FeltKit's operator surfaces (M1 T3).
+      res.end(JSON.stringify(await publicStatus()));
     },
     async close() {
       stopped = true;

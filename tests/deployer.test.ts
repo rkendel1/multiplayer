@@ -10,6 +10,7 @@ import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import deployer, { registryVersion } from "../deployer/component.js";
+import { publicStatus as fleetPublic } from "../fleet/component.js";
 
 const sha = (t: string) => createHash("sha256").update(t).digest("hex");
 const digestOf = (files: Array<{ path: string; sha256: string }>) =>
@@ -59,12 +60,15 @@ async function deployOnce(env: Record<string, string | undefined>) {
   const instance: any = await (deployer as any).start(ctx);
   await finished;
   const health = await instance.health();
+  let body = "";
+  await instance.request({}, { writeHead() {}, end(b: string) { body = b; } });
+  const route = JSON.parse(body);
   await instance.close();
   const ran = { bin: existsSync(join(marks, "bin")), postinstall: existsSync(join(marks, "postinstall")) };
   rmSync(root, { recursive: true, force: true });
   rmSync(marks, { recursive: true, force: true });
   for (const [k, v] of Object.entries(saved)) if (v === undefined) delete process.env[k]; else process.env[k] = v;
-  return { settled, ran, health };
+  return { settled, ran, health, route };
 }
 
 test("deployer: by default this host builds no member-supplied artifact; nothing of it runs", async () => {
@@ -87,4 +91,17 @@ test("deployer: on a host declared for builds, an artifact that brings its own F
 test("deployer: only a registry version of @feltdb/feltkit is accepted", () => {
   for (const ok of ["0.6.4", "^0.6.4", "~0.6.4", "0.7.0-rc.1"]) assert.equal(registryVersion(ok), true, ok);
   for (const bad of ["file:./vendor/feltkit", "link:../x", "github:a/b", "git+https://x/y.git", "https://x/y.tgz", "./vendor", "npm:evil@1.0.0", "*", "latest", ""]) assert.equal(registryVersion(bad), false, bad);
+});
+
+test("/_deployer/ (no sign-in) shows states and which platforms have a key, never counts or error text", async () => {
+  const { route } = await deployOnce({ DEPLOYER_UNTRUSTED_BUILDS: "this-host" });
+  const text = JSON.stringify(route);
+  assert.doesNotMatch(text, /running|last error|deployment\(s\)/);
+  assert.equal(route.checks.vercel.state, "unconfigured");
+  assert.match(route.checks.other.detail, /cloudflare: not set, fly: not set, appboundry: not set/);
+});
+
+test("/_fleet/ (no sign-in) shows each check's state only: no machine ids, counts, model or errors", () => {
+  const out = fleetPublic({ state: "ready", detail: "3 machine(s) running", checks: { unkernel: { state: "ready", detail: "last error: ENOENT /root/.cache" }, fx: { state: "ready", detail: "grok-x via studio" } }, machines: ["m1"] } as any);
+  assert.deepEqual(out, { state: "ready", checks: { unkernel: { state: "ready" }, fx: { state: "ready" } } });
 });
