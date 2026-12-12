@@ -46,7 +46,7 @@ export const ensure = app.mutation({
       if (tenant.role !== "agent" && tenant.role !== "guest" && (await ensureDefaultChannels(ctx, tenant.id, p.id))) {
         await record(ctx, tenant.id, p.id, "workspace.created", `${p.displayName} set up ${tenant.name}`, tenant.id);
       }
-      await enterWorkspace(ctx, tenant.id, p, tenant.role);
+      await enterWorkspace(ctx, tenant.id, p, tenant.role, tenant.generation);
     }
     return p;
   },

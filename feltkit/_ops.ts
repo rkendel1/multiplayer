@@ -10,15 +10,17 @@ const DEFAULT_CHANNELS = [["general", "Company-wide announcements and work-based
 
 /**
  * The application's side of joining the session's workspace (who may be in it is FeltKit's
- * membership): the first time, a person (not a guest or an agent) joins its default channels, and the
- * join is recorded in the activity log, which is also what marks it done. Returns true the first time.
+ * membership): the first time in each membership generation (FeltKit's; a re-admission is a new entry),
+ * a person (not a guest or an agent) joins its default channels, and the join is recorded in the
+ * activity log, which is also what marks it done. Returns true when it entered.
  */
-export async function enterWorkspace(ctx: W, workspaceId: string, participant: { id: string; displayName: string }, role: string): Promise<boolean> {
-  if ((await ctx.db.find(activity, { type: "membership.joined", subjectId: participant.id })).length) return false;
+export async function enterWorkspace(ctx: W, workspaceId: string, participant: { id: string; displayName: string }, role: string, generation = 1): Promise<boolean> {
+  const entered = await ctx.db.find(activity, { type: "membership.joined", subjectId: participant.id });
+  if (entered.some((e: any) => (typeof e.generation === "number" ? e.generation : 1) === generation)) return false;
   if (role !== "agent" && role !== "guest") {
     for (const c of await ctx.db.find(channels, { isDefault: true })) await joinChannel(ctx, workspaceId, c.id, participant.id);
   }
-  await ctx.db.insert(activity, { workspaceId, actorId: participant.id, type: "membership.joined", summary: `${participant.displayName} joined as ${role}`, subjectId: participant.id, at: Date.now() });
+  await ctx.db.insert(activity, { workspaceId, actorId: participant.id, type: "membership.joined", summary: `${participant.displayName} joined as ${role}`, subjectId: participant.id, ...(generation !== 1 ? { generation } : {}), at: Date.now() });
   return true;
 }
 

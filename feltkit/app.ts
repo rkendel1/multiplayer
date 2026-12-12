@@ -360,6 +360,8 @@ export const activity = app.collection("activity", {
   type: s.string(),
   summary: s.string({ maxLength: 300 }),
   subjectId: s.optional(s.string()),
+  /** membership.joined: the membership generation (FeltKit's) the person entered at; absent on older entries (1). */
+  generation: s.optional(s.number()),
   at: s.number(),
 }, { ...WS, indexes: [{ fields: ["workspaceId", "at"] }] });
 
