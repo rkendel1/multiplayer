@@ -100,6 +100,29 @@ test("eve: @assistant asks EVE; only the asker hands it over, one at a time", as
   } finally { await t.close(); }
 });
 
+test("eve: a private room's objective, machines and files are hidden from people outside the room, EVE's tools included", async () => {
+  const { t, ada, grace, fleet } = await withEve();
+  try {
+    const secret = await ada.mutation(api.channels.create, { name: "secret", kind: "private" });
+    const { id } = await ask(ada, secret);
+    await ada.mutation(api.foundry.claim, { id });
+    const stopFleet = fakeFleet(fleet, id);
+    let machineId = "";
+    try {
+      machineId = (await act(ada, api.fleet.provision, { objectiveId: id, role: "implementation" })).machineId;
+      await act(ada, api.fleet.run, { machineId, role: "implementation", instructions: "Write add.sh that adds two integers.", requiredOutput: "add.sh" });
+    } finally { await stopFleet(); }
+    // Ada is in the room: she (and EVE, under her grant) reads all of it.
+    assert.equal((await ada.query(api.fleet.state, { objectiveId: id })).objective.id, id);
+    assert.equal((await ada.query(api.fleet.listArtifacts, { machineId }))[0].path, "add.sh");
+    assert.equal((await ada.query(api.fleet.readArtifact, { machineId, path: "add.sh" })).text, "hello");
+    // Grace is in the workspace, not the room: as with foundry.detail, none of it exists for her.
+    await rejects(grace.query(api.fleet.state, { objectiveId: id }), "NOT_FOUND");
+    await rejects(grace.query(api.fleet.listArtifacts, { machineId }), "NOT_FOUND");
+    await rejects(grace.query(api.fleet.readArtifact, { machineId, path: "add.sh" }), "NOT_FOUND");
+  } finally { await t.close(); }
+});
+
 test("eve: only the fleet reports what a machine did", async () => {
   const { t, ada, fleet, general } = await withEve();
   try {

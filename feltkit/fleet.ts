@@ -7,7 +7,7 @@
 import { fail, s } from "@feltdb/feltkit";
 import { LIMITS, app, artifacts, checks, deployments, foundryTasks as tasks, machines, objectives } from "./app.js";
 import { createApi } from "@feltdb/feltkit/client";
-import { eveSays, ws, actorOf, assertCapacity, note, now, releaseAll, requireMachine, requireRunning, waitFor } from "./_foundry.js";
+import { eveSays, ws, actorOf, assertCapacity, note, now, releaseAll, requireMachine, requireRunning, visibleTo, waitFor } from "./_foundry.js";
 
 // Untyped references to this module's internal functions: the typed `api` would refer to these actions' own types.
 const api: any = createApi<any>();
@@ -32,6 +32,22 @@ const checkView = s.doc(checks).pick("id", "machineId", "command", "exitCode");
 
 // ── Reading ───────────────────────────────────────────────────────────────────────────────────────────────────────
 
+/**
+ * Readers see an objective, and its machines' files, only if they can read the room it was asked in, exactly as
+ * foundry.detail does (visibleTo). A person who cannot is told it does not exist.
+ */
+async function visibleObjective(ctx: any, objectiveId: string) {
+  const o = await ctx.db.get(objectives, objectiveId);
+  if (!o || !(await visibleTo(ctx))(o)) fail("NOT_FOUND", `No objective ${objectiveId}.`);
+  return o;
+}
+async function visibleMachine(ctx: any, machineId: string) {
+  const m = await ctx.db.get(machines, machineId);
+  if (!m) fail("NOT_FOUND", `No machine ${machineId}.`);
+  await visibleObjective(ctx, m.objectiveId);
+  return m;
+}
+
 export const state = app.query({
   access: "fleet.read",
   args: { objectiveId: s.string() },
@@ -46,8 +62,7 @@ export const state = app.query({
   }),
   capability: { name: "fleet.objective.state", description: "The objective with its machines, tasks (and your reviews), the checks you ran, and its deployments. `follows` names an earlier objective this one builds on: read it the same way. Use it to re-orient." },
   handler: async (ctx, { objectiveId }) => {
-    const o = await ctx.db.get(objectives, objectiveId);
-    if (!o) fail("NOT_FOUND", `No objective ${objectiveId}.`);
+    const o = await visibleObjective(ctx, objectiveId);
     const ms = await ctx.db.find(machines, { objectiveId });
     const ts = await ctx.db.find(tasks, { objectiveId });
     const cs = await ctx.db.find(checks, { objectiveId });
@@ -70,6 +85,7 @@ export const listArtifacts = app.query({
   returns: s.array(s.doc(artifacts).pick("path", "bytes", "sha256")),
   capability: { name: "fleet.artifacts.list", description: "Files the worker wrote in a machine's /work, captured with their size and SHA-256. Still readable after the machine is released." },
   handler: async (ctx, { machineId }) => {
+    await visibleMachine(ctx, machineId);
     const rows = await ctx.db.find(artifacts, { machineId }, { orderBy: [{ field: "path", direction: "asc" }] });
     return rows.map((a: any) => ({ path: a.path, bytes: a.bytes, sha256: a.sha256 }));
   },
@@ -81,6 +97,7 @@ export const readArtifact = app.query({
   returns: s.doc(artifacts).pick("path", "bytes", "sha256", "text", "truncated"),
   capability: { name: "fleet.artifacts.read", description: "Read a captured file (path relative to /work). The text is exactly what was on disk, up to 16 KB." },
   handler: async (ctx, { machineId, path }) => {
+    await visibleMachine(ctx, machineId);
     const rel = path.replace(/^\/?work\//, "").replace(/^\/+/, "");
     const [a] = await ctx.db.find(artifacts, { machineId, path: rel }, { limit: 1 });
     if (!a) fail("NOT_FOUND", `No file ${rel} was captured on ${machineId}. List the artifacts first.`);
