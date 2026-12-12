@@ -6,6 +6,7 @@ import {
 import { api } from "../feltkit/_generated/api";
 import { WorkspaceView } from "./Workspace";
 import { Toasts, useToasts } from "./ui";
+import { useSingleSignOn } from "./sso";
 
 /**
  * The shell. Sign-in, invitation links, workspaces (FeltKit tenants), members and accounts are
@@ -17,6 +18,8 @@ export function App() {
   const tenant = useTenant();
   const client = useFeltKit();
   const { redirect } = useAuthRedirect();
+  // Single sign-on as the only way in: a signed-out page goes straight to the provider (src/sso.ts).
+  useSingleSignOn({ ready: !auth.loading, signedIn: Boolean(auth.user), settings: auth.settings, failed: redirect?.kind === "error", start: (id) => void client.signInWith(id) });
   const live = useConnectionState();
   const toasts = useToasts();
   const [seeding, setSeeding] = useState(false);
