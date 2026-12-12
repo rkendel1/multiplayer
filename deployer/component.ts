@@ -14,6 +14,14 @@
  *      with FeltKit's or the platform's own words; unknown when the host stopped mid-deploy. Logs are scrubbed of every
  *      credential value and of one-time sign-in links before they are stored.
  *
+ * Untrusted code (M1 T6): the artifact is member-authored code. Installing, building and boot-checking it runs that code
+ * as this server's own user, next to every workspace's state, the session secret and the credential vault. So this
+ * host builds artifacts only when an operator declares it a dedicated build host (DEPLOYER_UNTRUSTED_BUILDS=this-host);
+ * otherwise every deployment fails with CONFIGURATION and says why. Even then the artifact must take @feltdb/feltkit
+ * from the registry (not a file:, link:, git or URL dependency it ships itself, whose bin this deployer would run), and
+ * npm runs no lifecycle scripts. That narrows, but cannot remove, what a build runs: FeltKit builds and boots the
+ * artifact's own code. Isolated builds are the real fix (see the M1 findings, T6).
+ *
  * Credentials (FeltKit custody; FELTKIT_CREDENTIAL_<ID> in production): vercel, cloudflare, fly, appboundry (tokens)
  * and deploy-feltdb (the deployed app's FELTDB_* settings, as .env lines). The fleet, FX guests, room messages, model
  * prompts and the artifact's sources never see them. Child processes get a minimal environment: never this host's own
@@ -22,7 +30,7 @@
 import { defineComponent, type ComponentContext, type ComponentWorkItem } from "@feltdb/feltkit/server";
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, normalize } from "node:path";
 
 type Material = {
@@ -49,6 +57,15 @@ const TOKEN: Record<string, { credential: string; env: string } | undefined> = {
 /** The host settings a child process may see: tools, network (proxy, CA) and FeltKit's supported CLI overrides. */
 const PASS = /^(PATH|HOME|TMPDIR|LANG|LC_ALL|TERM|HTTPS?_PROXY|https?_proxy|NO_PROXY|no_proxy|NODE_EXTRA_CA_CERTS|SSL_CERT_FILE|npm_config_cache|npm_config_registry|FELTKIT_(VERCEL|FLY|WRANGLER|DOCKER)_CLI)$/;
 const STEP_TIMEOUT = { install: 10 * 60_000, build: 10 * 60_000, deploy: Number(process.env.DEPLOYER_DEPLOY_TIMEOUT_MS) || 20 * 60_000, inspect: 2 * 60_000 };
+
+/** An operator's explicit statement that this host may build member-supplied artifacts. Anything else: it may not. */
+const UNTRUSTED_BUILDS_OK = () => process.env.DEPLOYER_UNTRUSTED_BUILDS === "this-host";
+const UNTRUSTED_BUILDS_REFUSAL = "This host does not build member-supplied artifacts: installing and building one runs its code here, next to every workspace's data and this server's secrets. An operator enables builds only on a dedicated, isolated build host (DEPLOYER_UNTRUSTED_BUILDS=this-host).";
+
+/** A registry version or range of @feltdb/feltkit ("0.6.4", "^0.6.4", "~0.6.4"): never a package the artifact brings. */
+export function registryVersion(spec: unknown): boolean {
+  return typeof spec === "string" && /^[\^~]?\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$/.test(spec.trim());
+}
 
 const sha256 = (data: string | Buffer) => createHash("sha256").update(data).digest("hex");
 
@@ -163,15 +180,22 @@ export default defineComponent(async (ctx: ComponentContext) => {
     }
     if (m.files.length !== m.expected.length || digestOf(m.files) !== m.digest) return fail("FAILED_PRECONDITION", "The artifact's files do not match the deployment's digest; nothing was deployed.");
 
-    // 2. Validate with FeltKit: install, then build and boot-check for the target.
+    // 2. Validate with FeltKit: install, then build and boot-check for the target. Only on a declared build host, and
+    // only with FeltKit from the registry: the deployer runs FeltKit's bin, so it must not be one the artifact supplied.
+    if (!UNTRUSTED_BUILDS_OK()) return fail("CONFIGURATION", UNTRUSTED_BUILDS_REFUSAL);
+    let manifest: any = null;
+    try { manifest = JSON.parse(readFileSync(join(src, "package.json"), "utf8")); } catch { /* checked below */ }
+    const spec = manifest?.dependencies?.["@feltdb/feltkit"];
+    if (!registryVersion(spec)) return fail("INVALID_ARGUMENT", `@feltdb/feltkit must be a registry version (for example "^0.6.4"), not ${JSON.stringify(spec ?? null)}: the deployer runs FeltKit's own command, never one the artifact brings.`);
     const platform = m.target.platform;
     const env = { ...baseEnv, CI: "1", NO_COLOR: "1", FORCE_COLOR: "0" };
     const npm = process.platform === "win32" ? "npm.cmd" : "npm";
-    const installed = await run(npm, ["install", "--no-audit", "--no-fund"], src, env, STEP_TIMEOUT.install);
-    log += `$ npm install\n${installed.output.slice(-3000)}\n`;
+    const installed = await run(npm, ["install", "--ignore-scripts", "--no-audit", "--no-fund"], src, env, STEP_TIMEOUT.install);
+    log += `$ npm install --ignore-scripts\n${installed.output.slice(-3000)}\n`;
     if (installed.code !== 0) return fail("UNAVAILABLE", `npm install failed (exit ${installed.code}):\n${installed.output.slice(-1500)}`);
     const pkgFile = join(src, "node_modules", "@feltdb", "feltkit", "package.json");
     if (!existsSync(pkgFile)) return fail("FAILED_PRECONDITION", "@feltdb/feltkit did not install: this is not a FeltKit application.");
+    if (lstatSync(dirname(pkgFile)).isSymbolicLink()) return fail("INVALID_ARGUMENT", "@feltdb/feltkit resolved to a link, not the registry package: nothing was built.");
     const pkg = JSON.parse(readFileSync(pkgFile, "utf8"));
     const bin = join(dirname(pkgFile), typeof pkg.bin === "string" ? pkg.bin : pkg.bin?.feltkit);
     const feltkit = (args: string[], extra: Record<string, string>, timeout: number) => run(process.execPath, [bin, ...args], src, { ...env, ...extra }, timeout);
@@ -302,6 +326,7 @@ export default defineComponent(async (ctx: ComponentContext) => {
   })();
 
   async function health() {
+    if (!UNTRUSTED_BUILDS_OK()) return { state: "unconfigured" as const, detail: UNTRUSTED_BUILDS_REFUSAL };
     const have = Object.fromEntries(await Promise.all(["vercel", "cloudflare", "fly", "appboundry", "deploy-feltdb"].map(async (id) => [id, Boolean(await ctx.credential(id).catch(() => null))])));
     return {
       state: "ready" as const,
@@ -314,11 +339,23 @@ export default defineComponent(async (ctx: ComponentContext) => {
     };
   }
 
+  async function publicStatus() {
+    const h: any = await health();
+    const checks = Object.fromEntries(Object.entries(h.checks ?? {}).map(([k, c]: [string, any]) => [k, { state: c.state }]));
+    if (UNTRUSTED_BUILDS_OK()) {
+      const set = await Promise.all(["cloudflare", "fly", "appboundry"].map(async (p) => `${p}: ${(await ctx.credential(p).catch(() => null)) ? "set" : "not set"}`));
+      (checks as any).other = { state: "ready", detail: set.join(", ") };
+    }
+    return { state: h.state, checks };
+  }
+
   return {
     health,
     async request(_req, res) {
       res.writeHead(200, { "content-type": "application/json", "cache-control": "no-store" });
-      res.end(JSON.stringify(await health()));
+      // Public route (no sign-in): states and which platforms have a key (the setup page's checklist), never the running
+      // count or error text; those stay in health(), for FeltKit's operator surfaces (M1 T3).
+      res.end(JSON.stringify(await publicStatus()));
     },
     async close() {
       stopped = true;

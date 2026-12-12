@@ -22,6 +22,11 @@ type Vm = Awaited<ReturnType<typeof import("unkernel/node").createKernel>>;
 type Machine = { id: string; vm: Vm; workDir: string; queue: Promise<unknown>; upstream: string | null };
 type Fx = { apiKey: string; model: string; upstream: string; source: string } | null;
 
+/** What the unauthenticated /_fleet/ route shows: each check's state, nothing about workspaces, models or errors. */
+export function publicStatus(h: { state: string; checks: Record<string, { state: string }> }) {
+  return { state: h.state, checks: Object.fromEntries(Object.entries(h.checks).map(([k, c]) => [k, { state: c.state }])) };
+}
+
 const SANITIZER_PORT = 8766;
 const FX_TIMEOUT_MS = 180_000;
 const CHECK_TIMEOUT_MS = 20_000;
@@ -282,7 +287,9 @@ export default defineComponent(async (ctx: ComponentContext) => {
     health,
     async request(_req, res) {
       res.writeHead(200, { "content-type": "application/json", "cache-control": "no-store" });
-      res.end(JSON.stringify({ ...(await health()), machines: [...machines.keys()] }));
+      // Public route (no sign-in): states only. Machine ids, counts, the model and error text stay in health(), which
+      // only FeltKit's operator surfaces receive (M1 T3).
+      res.end(JSON.stringify(publicStatus(await health())));
     },
     async close() {
       stopped = true;

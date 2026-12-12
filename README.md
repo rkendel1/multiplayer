@@ -172,6 +172,15 @@ npm test
 this work. More: [docs/MULTIPLAYER.md](docs/MULTIPLAYER.md) (Studio and the `feltkit` commands, configuration,
 PersonalOS, the public demo deployment).
 
+**Builds run member-supplied code: off by default.** An artifact is code a workspace member (or EVE, for them)
+wrote. Installing, building and boot-checking it runs that code as this server's user, next to every workspace's data
+and this server's secrets. So the deployer builds nothing unless an operator declares the host a dedicated, isolated
+build host with `DEPLOYER_UNTRUSTED_BUILDS=this-host`; otherwise each deployment fails with `CONFIGURATION` and says
+why, and `/_deployer/` reports `unconfigured`. When enabled, the artifact must take `@feltdb/feltkit` from the
+registry (never a `file:`, `link:`, git or URL dependency it ships, whose bin the deployer would run) and npm runs no
+lifecycle scripts. That narrows what a build runs but cannot remove it: FeltKit builds and boots the artifact's code.
+Do not enable it on a host that serves workspaces until builds run in an isolated machine.
+
 ## Demo: from a sentence to a verified, deployed preview
 
 1. In `#general`: **`@eve Build the launch countdown as a FeltKit app, verify it, and deploy a preview.`**
@@ -190,7 +199,7 @@ To run the demo **without a Vercel account**, point FeltKit at the stand-in Verc
 and fake URLs:
 
 ```bash
-EVE_MODEL=deterministic FELTKIT_VERCEL_CLI=$PWD/scripts/fake-vercel/vercel FELTKIT_CREDENTIAL_VERCEL=placeholder-vercel-token-1234 FELTKIT_CREDENTIAL_DEPLOY_FELTDB="FELTDB_URL=https://feltdb.example.test FELTDB_APPLICATION_ID=app_demo FELTDB_TOKEN=placeholder-feltdb-token-5678" npm run dev
+DEPLOYER_UNTRUSTED_BUILDS=this-host EVE_MODEL=deterministic FELTKIT_VERCEL_CLI=$PWD/scripts/fake-vercel/vercel FELTKIT_CREDENTIAL_VERCEL=placeholder-vercel-token-1234 FELTKIT_CREDENTIAL_DEPLOY_FELTDB="FELTDB_URL=https://feltdb.example.test FELTDB_APPLICATION_ID=app_demo FELTDB_TOKEN=placeholder-feltdb-token-5678" npm run dev
 ```
 
 The two `FELTKIT_CREDENTIAL_*` values are placeholders (they override what Studio stored), and the check below
@@ -205,7 +214,7 @@ target, and that no credential value appears in anything stored. The failure pat
 deployment cut off after Vercel accepted it, reconciled with `vercel inspect`):
 
 ```bash
-DEPLOYER_DEPLOY_TIMEOUT_MS=8000 EVE_MODEL=deterministic FELTKIT_VERCEL_CLI=$PWD/scripts/fake-vercel/vercel FELTKIT_CREDENTIAL_VERCEL=placeholder-vercel-token-1234 FELTKIT_CREDENTIAL_DEPLOY_FELTDB="FELTDB_URL=https://feltdb.example.test FELTDB_APPLICATION_ID=app_demo FELTDB_TOKEN=placeholder-feltdb-token-5678" npm run dev
+DEPLOYER_UNTRUSTED_BUILDS=this-host DEPLOYER_DEPLOY_TIMEOUT_MS=8000 EVE_MODEL=deterministic FELTKIT_VERCEL_CLI=$PWD/scripts/fake-vercel/vercel FELTKIT_CREDENTIAL_VERCEL=placeholder-vercel-token-1234 FELTKIT_CREDENTIAL_DEPLOY_FELTDB="FELTDB_URL=https://feltdb.example.test FELTDB_APPLICATION_ID=app_demo FELTDB_TOKEN=placeholder-feltdb-token-5678" npm run dev
 ```
 
 ```bash
