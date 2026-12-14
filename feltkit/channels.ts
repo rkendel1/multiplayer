@@ -1,7 +1,7 @@
 import { fail, s } from "@feltdb/feltkit";
 import { app, channelMembers, channels, messages, participants } from "./app.js";
-import { atLeast, me, readableChannels, loadChannel, loadWorkspace } from "./_authz.js";
-import { inWorkspace, joinChannel } from "./_ops.js";
+import { atLeast, me, ownSeat, readableChannels, loadChannel, loadWorkspace } from "./_authz.js";
+import { currentSeats, inWorkspace, joinChannel } from "./_ops.js";
 import { channelName, record } from "./_util.js";
 
 const UNREAD_CAP = 99;
@@ -13,7 +13,7 @@ export const list = app.query({
   handler: async (ctx) => {
     const { participant, role } = await loadWorkspace(ctx);
     const visible = await readableChannels(ctx, participant.id, role);
-    const mine = new Map((await ctx.db.find(channelMembers, { participantId: participant.id })).map((m) => [m.channelId, m]));
+    const mine = new Map((await ctx.db.find(channelMembers, { participantId: participant.id })).filter((m) => ownSeat(ctx.auth.tenant, m)).map((m) => [m.channelId, m]));
     const out = [];
     for (const c of visible) {
       const member = mine.get(c.id);
@@ -28,7 +28,7 @@ export const list = app.query({
       let title = c.name;
       let others: Array<{ id: string; displayName: string; kind: string }> = [];
       if (c.kind === "dm" || c.kind === "group") {
-        const ms = await ctx.db.find(channelMembers, { channelId: c.id });
+        const ms = await currentSeats(ctx, await ctx.db.find(channelMembers, { channelId: c.id }));
         for (const m of ms) {
           if (m.participantId === participant.id) continue;
           const p = await ctx.db.get(participants, m.participantId);
@@ -50,7 +50,7 @@ export const get = app.query({
   handler: async (ctx, { channelId }) => {
     const { channel, member, role } = await loadChannel(ctx, channelId);
     const members = [];
-    for (const m of await ctx.db.find(channelMembers, { channelId })) {
+    for (const m of await currentSeats(ctx, await ctx.db.find(channelMembers, { channelId }))) {
       const p = await ctx.db.get(participants, m.participantId);
       if (p) members.push({ participantId: p.id, handle: p.handle, displayName: p.displayName, kind: p.kind, title: p.title ?? null });
     }

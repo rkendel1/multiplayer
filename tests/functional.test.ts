@@ -211,7 +211,10 @@ test("live queries re-run only for writes they can see (predicates on declared f
     // so FeltKit records keyed predicates for each collection, not whole-collection reads.
     for (const [fn, args] of [[api.messages.list, { channelId: general }], [api.channels.get, { channelId: general }], [api.attachments.list, { channelId: general }], [api.agents.requests, { channelId: general }]] as const) {
       const { reads } = await grace.queryWithReads(fn as any, args as any);
-      const names = reads.filter((r) => !r.includes("#"));
+      // channels:get lists the room's current members: a seat from before a member's removal is left out (their current
+      // membership generation comes from ctx.tenancy.members()), so it depends on the workspace's memberships as a whole
+      // and re-runs when membership changes. That read is FeltKit's own collection, by design; every app read stays keyed.
+      const names = reads.filter((r) => !r.includes("#") && !((fn as any).name === "channels:get" && r === "_feltkit_memberships"));
       for (const name of names) assert.ok(reads.some((r) => r.startsWith(`${name}#`)), `${fn.name} reads ${name} by a keyed predicate`);
     }
     let runs = 0;

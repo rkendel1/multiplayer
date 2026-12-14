@@ -404,3 +404,25 @@ test("credentials: the bridge token is a custody reference used only by the inte
     assert.equal(stub.calls.at(-1)!.auth, "Bearer rotated-bridge-token");
   } finally { process.env.FELTKIT_CREDENTIAL_PERSONALOS_BRIDGE = TOKEN; await t.close(); }
 });
+
+test("a request made before the requester's removal is not delivered after they are admitted again (private room)", async () => {
+  const { t, ada, ws } = await withPersonalOS();
+  try {
+    const alan = await joinAs(t, ws, ADA, { id: "alan", type: "user", displayName: "Alan Turing", roles: ["person"] } as any, "member");
+    const alanId = (await alan.query(api.me.get))!.participant.id;
+    const room = await ada.mutation(api.channels.create, { workspaceId: ws, name: "ops", kind: "private" });
+    await ada.mutation(api.channels.addMembers, { channelId: room, participantIds: [alanId] });
+    stub.next = "down"; // the first attempt cannot deliver; FeltKit will retry
+    await alan.mutation(api.messages.send, { channelId: room, text: "@personalos remind me to leave" });
+    await t.runtime.settleAgents();
+    const attempts = stub.calls.length;
+    assert.ok(attempts >= 1);
+    await t.tenancy!.remove(await actor(t, ws, ADA), "alan");
+    await joinAs(t, ws, ADA, { id: "alan", type: "user", displayName: "Alan Turing", roles: ["person"] } as any, "member");
+    stub.next = null;
+    await settle(t, async () => (await ada.query(api.agents.requests, { channelId: room })).some((x: any) => x.phase === "refused"));
+    assert.equal(stub.received.length, 0, "nothing reached PersonalOS");
+    const [req] = (await ada.query(api.agents.requests, { channelId: room })).filter((x: any) => x.phase);
+    assert.deepEqual([req.phase, req.status], ["refused", "failed"]);
+  } finally { await t.close(); }
+});

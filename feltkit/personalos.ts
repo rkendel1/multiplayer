@@ -22,7 +22,7 @@
 import { fail, s } from "@feltdb/feltkit";
 import { activity, agentRequests, app, channelMembers, messages, participants } from "./app.js";
 import { loadChannel, loadWorkspace, me } from "./_authz.js";
-import { ensurePersonalOS, inWorkspace, insertMessage, PERSONALOS } from "./_ops.js";
+import { currentSeats, ensurePersonalOS, inWorkspace, insertMessage, PERSONALOS } from "./_ops.js";
 import { ADAPTER, call, envelope, instance, terminal } from "./_personalos.js";
 import { record } from "./_util.js";
 
@@ -56,7 +56,7 @@ export const personalos = app.agent("personalos", {
     const requester = await ctx.db.get(participants, req.requestedBy);
     const reply = async (text: string) => {
       // In a DM with PersonalOS, answer in the conversation; elsewhere, in the request's thread.
-      const members = await ctx.db.find(channelMembers, { channelId: channel.id });
+      const members = await currentSeats(ctx, await ctx.db.find(channelMembers, { channelId: channel.id }));
       const direct = channel.kind === "dm" && members.length === 2;
       const root = direct || !source ? null : await ctx.db.get(messages, source.rootId ?? source.id);
       const posted = await insertMessage(ctx, channel, agent.id, { text: text.slice(0, 8000), root, mentions: requester && !direct ? [requester.id] : [] });
@@ -73,7 +73,7 @@ export const personalos = app.agent("personalos", {
 
     // Authority is checked when the work runs, not when it was asked: the requester must still be in
     // the workspace and in the conversation, and the request must still be theirs and undeleted.
-    if (!requester || !(await inWorkspace(ctx, requester)) || !(await ctx.db.find(channelMembers, { channelId: channel.id, participantId: requester.id })).length || !source || source.deletedAt || source.authorId !== requester.id) {
+    if (!requester || !(await inWorkspace(ctx, requester)) || !(await currentSeats(ctx, await ctx.db.find(channelMembers, { channelId: channel.id, participantId: requester.id }))).length || !source || source.deletedAt || source.authorId !== requester.id) {
       if (op === "deliver") {
         const id = await reply("I didn't act on this: the person who asked no longer has access to this conversation, or the request was removed. Nothing was sent to PersonalOS.");
         await finish({ status: "failed", phase: "refused", replyId: id, error: "requester no longer has access" });

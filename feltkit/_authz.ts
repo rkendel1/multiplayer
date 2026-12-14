@@ -33,6 +33,17 @@ export interface Ctx {
   readonly db: DatabaseReader;
 }
 
+/** The membership generation a seat was granted in (seats from before generations existed: 1). */
+export const seatGeneration = (seat: { generation?: number }): number => (typeof seat.generation === "number" ? seat.generation : 1);
+
+/**
+ * The caller's own seat, if it belongs to their current workspace membership; undefined for a seat granted before
+ * they were last removed from the workspace (re-admission does not bring back the conversations they were in).
+ */
+export function ownSeat<T extends { generation?: number }>(tenant: { generation?: number } | null | undefined, seat: T | undefined): T | undefined {
+  return seat && seatGeneration(seat) === (tenant?.generation ?? 1) ? seat : undefined;
+}
+
 const RANK: Record<WorkspaceRole, number> = { guest: 1, agent: 1, eve: 1, fleet: 1, deployer: 1, member: 2, admin: 3, owner: 4 };
 
 /** Whether a workspace role ranks at least `min` (for what the UI offers; permissions decide access). */
@@ -110,7 +121,7 @@ export const authorize: AuthorizeHook = async (r) => {
   if (!t.channelId) return true;
   const channel = await r.db.get(channels, t.channelId);
   if (!channel || channel.workspaceId !== tenant.id) return hidden();
-  const [member] = await r.db.find(channelMembers, { channelId: channel.id, participantId: me.id });
+  const member = ownSeat(tenant, (await r.db.find(channelMembers, { channelId: channel.id, participantId: me.id }))[0]);
   // Public channels are readable by members of the workspace except guests and agents, who see only
   // conversations they were added to. Private channels, DMs and groups: their members only.
   if (!member && !(channel.kind === "public" && openToRole(role))) hidden();
@@ -144,13 +155,13 @@ export async function loadWorkspace(ctx: Ctx) {
 export async function loadChannel(ctx: Ctx, channelId: string): Promise<{ channel: ChannelDoc; participant: ParticipantDoc; role: string; member: ChannelMemberDoc | null }> {
   const channel = (await ctx.db.get(channels, channelId)) ?? hidden();
   const { participant, role } = await loadWorkspace(ctx);
-  const [member] = await ctx.db.find(channelMembers, { channelId, participantId: participant.id });
+  const member = ownSeat(ctx.auth.tenant, (await ctx.db.find(channelMembers, { channelId, participantId: participant.id }))[0]);
   return { channel, participant, role, member: member ?? null };
 }
 
 /** The conversations the caller can read in the session's workspace (filters lists and search; not a gate). */
 export async function readableChannels(ctx: Ctx, participantId: string, role: string): Promise<ChannelDoc[]> {
   const all = await ctx.db.find(channels, {});
-  const mine = new Set((await ctx.db.find(channelMembers, { participantId })).map((m) => m.channelId));
+  const mine = new Set((await ctx.db.find(channelMembers, { participantId })).filter((m) => ownSeat(ctx.auth.tenant, m)).map((m) => m.channelId));
   return all.filter((c) => mine.has(c.id) || (c.kind === "public" && openToRole(role)));
 }

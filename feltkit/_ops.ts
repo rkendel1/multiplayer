@@ -1,23 +1,26 @@
 /** Write helpers shared by function modules (workspace entry, the directory, channel membership). */
+import { seatGeneration } from "./_authz.js";
 import { activity, channelMembers, channels, messages, participants } from "./app.js";
 
-type W = { db: { find(c: any, f?: any): Promise<any[]>; insert(c: any, v: any): Promise<string> } };
+type W = { db: { find(c: any, f?: any): Promise<any[]>; get(c: any, id: string): Promise<any>; insert(c: any, v: any): Promise<string>; patch(c: any, id: string, v: any): Promise<unknown> }; tenancy: Members["tenancy"] };
 type R = { db: { find(c: any, f?: any): Promise<any[]>; get(c: any, id: string): Promise<any> } };
-type Members = { tenancy: { members(): Promise<Array<{ principalId: string; type: string; role: string }>> } };
+type Members = { tenancy: { members(): Promise<Array<{ principalId: string; type: string; role: string; generation?: number }>> } };
 
 const DEFAULT_CHANNELS = [["general", "Company-wide announcements and work-based matters"], ["random", "Non-work banter and water cooler conversation"]] as const;
 
 /**
  * The application's side of joining the session's workspace (who may be in it is FeltKit's
- * membership): the first time, a person (not a guest or an agent) joins its default channels, and the
- * join is recorded in the activity log, which is also what marks it done. Returns true the first time.
+ * membership): the first time in each membership generation (FeltKit's; a re-admission is a new entry),
+ * a person (not a guest or an agent) joins its default channels, and the join is recorded in the
+ * activity log, which is also what marks it done. Returns true when it entered.
  */
-export async function enterWorkspace(ctx: W, workspaceId: string, participant: { id: string; displayName: string }, role: string): Promise<boolean> {
-  if ((await ctx.db.find(activity, { type: "membership.joined", subjectId: participant.id })).length) return false;
+export async function enterWorkspace(ctx: W, workspaceId: string, participant: { id: string; displayName: string }, role: string, generation = 1): Promise<boolean> {
+  const entered = await ctx.db.find(activity, { type: "membership.joined", subjectId: participant.id });
+  if (entered.some((e: any) => (typeof e.generation === "number" ? e.generation : 1) === generation)) return false;
   if (role !== "agent" && role !== "guest") {
     for (const c of await ctx.db.find(channels, { isDefault: true })) await joinChannel(ctx, workspaceId, c.id, participant.id);
   }
-  await ctx.db.insert(activity, { workspaceId, actorId: participant.id, type: "membership.joined", summary: `${participant.displayName} joined as ${role}`, subjectId: participant.id, at: Date.now() });
+  await ctx.db.insert(activity, { workspaceId, actorId: participant.id, type: "membership.joined", summary: `${participant.displayName} joined as ${role}`, subjectId: participant.id, ...(generation !== 1 ? { generation } : {}), at: Date.now() });
   return true;
 }
 
@@ -65,10 +68,43 @@ export async function ensureDefaultChannels(ctx: W, workspaceId: string, created
   return true;
 }
 
+/**
+ * Seat a participant in a conversation, at their current workspace membership generation (none for a persona). A seat
+ * left from an earlier generation is renewed at the current one: seating someone again is a new decision.
+ */
 export async function joinChannel(ctx: W, workspaceId: string, channelId: string, participantId: string) {
+  const participant = await ctx.db.get(participants, participantId);
+  const generation = participant ? await generationOf(ctx, participant) : undefined;
   const [existing] = await ctx.db.find(channelMembers, { channelId, participantId });
-  if (existing) return existing.id as string;
-  return ctx.db.insert(channelMembers, { workspaceId, channelId, participantId, lastReadSeq: 0, joinedAt: Date.now() });
+  const fields = generation !== undefined ? { generation } : {};
+  if (existing && (generation === undefined || seatGeneration(existing) === generation)) return existing.id as string;
+  if (existing) {
+    await ctx.db.patch(channelMembers, existing.id, { lastReadSeq: 0, joinedAt: Date.now(), ...fields });
+    return existing.id as string;
+  }
+  return ctx.db.insert(channelMembers, { workspaceId, channelId, participantId, lastReadSeq: 0, joinedAt: Date.now(), ...fields });
+}
+
+/** A participant's current workspace membership generation (undefined for a persona, or someone not a member now). */
+export async function generationOf(ctx: R & Members, participant: { principalId: string; persona?: boolean }): Promise<number | undefined> {
+  if (participant.persona) return undefined;
+  const m = (await ctx.tenancy.members()).find((x) => profileOf(x) === participant.principalId);
+  return m ? (m.generation ?? 1) : undefined;
+}
+
+/**
+ * The seats of a conversation that are honoured now: a seat from an earlier membership generation of someone who has
+ * since been re-admitted is left out. (A seat of someone not in the workspace now is left as it was.)
+ */
+export async function currentSeats<T extends { participantId: string; generation?: number }>(ctx: R & Members, seats: T[]): Promise<T[]> {
+  const generations = new Map((await ctx.tenancy.members()).map((m) => [profileOf(m), m.generation ?? 1]));
+  const out: T[] = [];
+  for (const seat of seats) {
+    const p = await ctx.db.get(participants, seat.participantId);
+    const now = p && !p.persona ? generations.get(p.principalId) : undefined;
+    if (now === undefined || now === seatGeneration(seat)) out.push(seat);
+  }
+  return out;
 }
 
 /** Insert a message at the conversation's next sequence number. Callers have authorized the author. */

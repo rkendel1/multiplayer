@@ -224,6 +224,12 @@ export const channelMembers = app.collection("channelMembers", {
   /** The highest message seq this member has read. Unread = top-level messages above it. */
   lastReadSeq: s.number(),
   joinedAt: s.number(),
+  /**
+   * The member's workspace membership generation (FeltKit's tenant.generation) when the seat was granted. A seat from
+   * an earlier generation (granted before the member was removed from the workspace) is void: kept, never honoured.
+   * Seats written before this field existed are generation 1. Personas have no workspace membership and no generation.
+   */
+  generation: s.optional(s.number()),
 }, { ...WS, unique: [["channelId", "participantId"]], indexes: [{ fields: ["participantId", "workspaceId"] }, { fields: ["channelId"] }] });
 
 const AttachmentRef = s.object({ id: s.string(), name: s.string(), size: s.number(), contentType: s.string() });
@@ -354,6 +360,8 @@ export const activity = app.collection("activity", {
   type: s.string(),
   summary: s.string({ maxLength: 300 }),
   subjectId: s.optional(s.string()),
+  /** membership.joined: the membership generation (FeltKit's) the person entered at; absent on older entries (1). */
+  generation: s.optional(s.number()),
   at: s.number(),
 }, { ...WS, indexes: [{ fields: ["workspaceId", "at"] }] });
 

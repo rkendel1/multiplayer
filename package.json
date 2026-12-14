@@ -42,7 +42,7 @@
     "@appport/protocol": "1.9.1",
     "@authboundry/local": "0.2.0",
     "@feltdb/core": ">=0.27.0 <0.28.0",
-    "@feltdb/feltkit": "0.6.4",
+    "@feltdb/feltkit": "0.6.6",
     "eve": "npm:@appport/eve@2.0.0",
     "react": "19.3.1",
     "react-dom": "19.3.1",
