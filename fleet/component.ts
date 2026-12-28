@@ -96,6 +96,9 @@ export function capture(workDir: string, key?: string | null) {
   return out;
 }
 
+/** How long health trusts its last answer about FX's model. */
+export const FX_CHECK_MS = 10 * 60_000;
+
 export default defineComponent(async (ctx: ComponentContext) => {
   const { createKernel, fetchDistro, nodeFs } = await import("unkernel/node");
   const root = process.env.FLEET_DIR ?? join(process.cwd(), ".feltkit", ctx.environment.name, "fleet");
@@ -281,8 +284,17 @@ export default defineComponent(async (ctx: ComponentContext) => {
     }
   })();
 
+  // Health is asked every few seconds, by the container, the router and anyone on the internet (/_feltkit/health).
+  // Asking for the model is not free: resolving it records evidence, two records each time, which grew this app's store
+  // without end. So health reuses one answer for FX_CHECK_MS; a task still asks for the model when it boots.
+  let fxSeen: { at: number; answer: Promise<Fx> } | undefined;
+  function fxForHealth(): Promise<Fx> {
+    if (!fxSeen || Date.now() - fxSeen.at >= FX_CHECK_MS) fxSeen = { at: Date.now(), answer: fxModel() };
+    return fxSeen.answer;
+  }
+
   async function health() {
-    const fx = await fxModel();
+    const fx = await fxForHealth();
     return {
       state: "ready" as const,
       detail: `${machines.size} machine(s) running`,
